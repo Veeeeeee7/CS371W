@@ -2,16 +2,17 @@
 """Export the regions (components) of one subset search for GIS error analysis: a GeoPackage, CSVs, a README, zipped.
 
 The regions are the connected components of at least --min-size points of the subset a search selects (the paper's
-analyzed method is GTV + smoothing at S = 500, mu = 3, c = 20). For each region point the export gives its location,
-its FEMA attributes, the nine model features as the models see them (plus readable versions), the share of the 290
-models that classify it correctly, and its caliper matches among the held-out Zone AE points (the paper's Region
-Analysis). Output: exports/<method>_S<S>_mu<mu>_c<c>_<run date>/ and a .zip of it.
+analyzed method is GTV + smoothing at S = 500, the run's chosen mu of GTV, c = 20). For each region point the export
+gives its location, its FEMA attributes, the nine model features as the models see them (plus readable versions), the
+share of the 290 models that classify it correctly, and its caliper matches among the held-out Zone AE points (the
+paper's Region Analysis). Output: exports/<method>_S<S>_mu<mu>_c<c>_<run date>/ and a .zip of it.
 
 Examples:
   .venv/bin/python export_components.py --method "GTV+smoothing"                  # the paper's regions, latest run
   .venv/bin/python export_components.py --method Laplacian --S 1000 --run results/2026-11-12
-Methods: OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing (mu is ignored for
-OODSelect, which is mu = 0). Needs a run folder with the stages zoo and search (and smooth for the stored masks).
+Methods: OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing. --mu defaults to the mu
+the run chose for the method's loss (settings.mu of its manifest.json) and is ignored for OODSelect, which is mu = 0.
+Needs a run folder with the stages zoo and search (and smooth for the stored masks).
 """
 from __future__ import annotations
 
@@ -112,6 +113,19 @@ def latest_complete() -> Path:
     if not runs:
         raise SystemExit("no complete run under results/: run `run_experiments.py --stage all` first, or pass --run")
     return max(runs, key=lambda p: p.name)
+
+
+def run_mu(man: dict, method: str) -> float:
+    """The mu the run chose for a loss, from its manifest (settings.mu: one value per loss; one number for both
+    losses in the runs before 2026-11-17); 0 for OODSelect."""
+    if method == "oodselect":
+        return 0.0
+    mu = man.get("settings", {}).get("mu")
+    if isinstance(mu, dict):
+        mu = mu.get(method)
+    if mu is None:
+        raise SystemExit(f"the run's manifest.json records no mu for {method}: pass --mu")
+    return float(mu)
 
 
 def subset_mask(run: Path, method: str, smoothing: bool, mu: float, S: int, A) -> np.ndarray:
@@ -224,7 +238,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--method", required=True, choices=list(METHODS), help="the search whose regions to export")
     ap.add_argument("--S", type=int, default=500, help="budget (default 500)")
-    ap.add_argument("--mu", type=float, default=3.0, help="regularization weight of the Laplacian and GTV (default 3)")
+    ap.add_argument("--mu", type=float, default=None,
+                    help="regularization weight of the Laplacian or GTV (default: the run's chosen mu of that loss)")
     ap.add_argument("--min-size", type=int, default=20, help="c, the minimum region size (default 20)")
     ap.add_argument("--run", type=Path, help="run folder (default: the latest complete one under results/)")
     ap.add_argument("--out-root", type=Path, default=Path("exports"), help="parent folder (default exports/)")
@@ -237,7 +252,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"{run} is not a run folder (no manifest.json)")
     man = json.loads(man_path.read_text())
     method, smoothing = METHODS[a.method]
-    mu = 0.0 if method == "oodselect" else a.mu
+    mu = 0.0 if method == "oodselect" else (a.mu if a.mu is not None else run_mu(man, method))
     zoo_npz = run / "zoo" / f"{TAG}.npz"
     if not zoo_npz.exists():
         raise SystemExit(f"{zoo_npz} is missing: run `run_experiments.py --stage zoo --out {run}`")
@@ -311,7 +326,8 @@ def main(argv=None) -> int:
     # Against the run's Table 3 when this is the analyzed method.
     check = "not the run's analyzed method (no Table 3 to compare)"
     table3 = run / "match" / "table.csv"
-    if (a.method, a.S, mu, a.min_size) == ("GTV+smoothing", 500, 3.0, 20) and table3.exists() and len(summary):
+    if (a.method, a.S, mu, a.min_size) == ("GTV+smoothing", 500, run_mu(man, "gtv"), 20) and table3.exists() \
+            and len(summary):
         t3 = pd.read_csv(table3)
         t3 = t3[t3.kind == "region"].set_index("component")
         same = all(int(t3.loc[r.component_id, "n"]) == r.n_points

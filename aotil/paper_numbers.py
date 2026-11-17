@@ -8,8 +8,9 @@ run_experiments.py (no torch, no new computation beyond arithmetic on the stored
                    same rows as plain text for the terminal
   numbers(R)       every number the prose states, by paragraph, as the paper prints it, each with the phrase the
                    paper should contain (checked by paper_check)
-  mu_sweep(R)      the mu sweep table (loss x mu, alone and + smoothing) and the values of the "Regularization
-                   weight" paragraph, with the answers to its % CHECK
+  run_mu(R)        the mu of each search's main results, read from the run's manifest (one mu per loss)
+  mu_sweep(R)      the mu sweep table at S = 500 (loss x mu, alone and + smoothing), the data of the trade-off figure
+  mu_choice(R)     the rule that chose mu, applied to this run's own mu sweep (mu_select.choose)
   checks(R)        self-checks of the run (PASS / FAIL)
   paper_check(...) the generated tables and phrases against CS371_Cho_Li/acl_latex.tex
 """
@@ -19,16 +20,21 @@ import json
 import re
 from pathlib import Path
 
+import sys
+
 import numpy as np
 import pandas as pd
 
-REPORTED_S, MU, C_MIN = 500, 3, 20
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mu_select  # noqa: E402
+
+REPORTED_S, C_MIN = 500, 20
 SEARCHES = ("OODSelect", "Laplacian", "GTV")
 SEARCH_ROWS = [("OODSelect", "OODSelect", False), (r"\quad + smoothing", "OODSelect", True),
                ("Laplacian", "Laplacian", False), (r"\quad + smoothing", "Laplacian", True),
                ("GTV", "GTV", False), (r"\quad + smoothing", "GTV", True)]
-PAPER_SETTINGS = dict(trials=100, max_steps=50_000, patience=500, knn=10, c=20, mu=3, search_seed=0,
-                      reported_S=500, budget_penalty="squared")
+PAPER_SETTINGS = dict(trials=100, max_steps=50_000, patience=500, knn=10, c=20, mu=dict(laplacian=10, gtv=30),
+                      mu_rule="R1", search_seed=0, reported_S=500, budget_penalty="squared")
 # Appendix Table tab:models: each family's grid as the paper words it (zoo.GRIDS), in the paper's row order.
 MODEL_ROWS = [
     ("dt", "Decision tree", r"maximum depth $\in\{1,2,3,4,5,6,8,10,12,\text{none}\}$ $\times$ minimum leaf size "
@@ -123,13 +129,24 @@ def missing_stages(R: dict) -> list[str]:
     return [stage for key, stage in need.items() if R.get(key) is None]
 
 
+def run_mu(R) -> dict:
+    """The mu of each search's main results, from the run's manifest (settings.mu: one value per loss; one number
+    for both losses in the runs before 2026-11-17). OODSelect is mu = 0."""
+    mu = ((R.get("manifest") or {}).get("settings") or {}).get("mu")
+    if mu is None:
+        raise ValueError("the run's manifest.json records no mu (settings.mu)")
+    if not isinstance(mu, dict):
+        mu = dict(laplacian=mu, gtv=mu)
+    return {"OODSelect": 0.0, "Laplacian": float(mu["laplacian"]), "GTV": float(mu["gtv"])}
+
+
 def pick(R, search, S=REPORTED_S, smoothing=False, mu=None):
-    """One subset row: the search at S (mu = 3 for the two losses unless given)."""
+    """One subset row: the search at S (at the run's chosen mu of its loss unless mu is given)."""
     t = R["subsets"]
     if t is None:
         return None
     if mu is None:
-        mu = 0 if search == "OODSelect" else MU
+        mu = run_mu(R)[search]
     g = t[(t.search == search) & (t.S == S) & (t.smoothing == smoothing) & np.isclose(t.mu, mu)]
     return None if g.empty else g.iloc[0]
 
@@ -200,7 +217,8 @@ def table_search(R):
     tex = "\n".join([r"\begin{tabular}{@{}lccc@{}}", r"\toprule", head, r"\midrule", *tex_rows,
                      r"\bottomrule", r"\end{tabular}"])
     return dict(name="tab_search", label="tab:search",
-                title=f"Table 2 (tab:search): subset search at S = {REPORTED_S}; corr_te on the "
+                title=f"Table 2 (tab:search): subset search at S = {REPORTED_S} (Laplacian mu = "
+                      f"{run_mu(R)['Laplacian']:g}, GTV mu = {run_mu(R)['GTV']:g}); corr_te on the "
                       f"{R['shift']['n_test_models']} test models; # Comps = components of >= {C_MIN} points (points "
                       f"they hold)", head=["Points", "corr_te [95% CI]", "# Comps", "Purity"], rows=txt_rows, tex=tex)
 
@@ -231,8 +249,8 @@ def table_regions(R):
                      r"\midrule", *tex_rows, r"\bottomrule", r"\end{tabular}"])
     s = R["match_summary"]
     return dict(name="tab_regions", label="tab:regions",
-                title=f"Table 3 (tab:regions): matched inputs of the regions of GTV + smoothing at S = {REPORTED_S} "
-                      f"(caliper eps = {s['eps']:.2f} on q = {s['q']} features, at most {s['max_matches']} matches)",
+                title=f"Table 3 (tab:regions): matched inputs of the regions of GTV + smoothing at S = {REPORTED_S}, "
+                      f"mu = {run_mu(R)['GTV']:g} (caliper eps = {s['eps']:.2f} on q = {s['q']} features, at most {s['max_matches']} matches)",
                 head=["Region", "# Points", "Unmatched", "eta"], rows=txt_rows, tex=tex)
 
 
@@ -283,8 +301,8 @@ def render(table: dict) -> str:
 
 # ------------------------------------------------------------------ the mu sweep
 def mu_sweep(R) -> dict | None:
-    """The mu sweep at S = 500: one row per (loss, mu, smoothing), the OODSelect reference, the XX values of the
-    "Regularization weight" paragraph and the answers to its % CHECK."""
+    """The mu sweep at S = 500: one row per (loss, mu, smoothing) and the OODSelect reference rows (the data of the
+    trade-off figure, fig_tradeoff)."""
     t = R["subsets"]
     if t is None:
         return None
@@ -292,62 +310,25 @@ def mu_sweep(R) -> dict | None:
     if sw.empty:
         return None
     ref = t[(t.search == "OODSelect") & (t.S == REPORTED_S)].set_index("smoothing")
-    out = dict(table=sw, reference=ref)
     plain = sw[~sw.smoothing]
-    grid = sorted(plain.mu.unique())
-    out["mus"] = grid
-    out["complete"] = all(len(plain[plain.search == s]) == 9 for s in ("Laplacian", "GTV"))
-    trend = {}
-    for s in ("GTV", "Laplacian"):
-        g = plain[plain.search == s].sort_values("mu")
-        if len(g) < 2:
-            continue
-        from scipy.stats import spearmanr
-        trend[s] = dict(mu_lo=float(g.mu.iloc[0]), mu_hi=float(g.mu.iloc[-1]),
-                        purity_lo=float(g.purity.iloc[0]), purity_hi=float(g.purity.iloc[-1]),
-                        r_lo=float(g.r_te.iloc[0]), r_hi=float(g.r_te.iloc[-1]),
-                        purity_rises=bool(np.all(np.diff(g.purity.to_numpy()) >= 0)),
-                        purity_spearman=float(spearmanr(g.mu, g.purity)[0]),
-                        purity_drops=[f"{a:g}->{b:g}" for a, b, d in zip(g.mu[:-1], g.mu[1:],
-                                                                         np.diff(g.purity.to_numpy())) if d < 0],
-                        r_weakens=bool(np.all(np.diff(g.r_te.to_numpy()) >= 0)),
-                        r_spearman=float(spearmanr(g.mu, g.r_te)[0]),
-                        r_strengthens=[f"{a:g}->{b:g}" for a, b, d in zip(g.mu[:-1], g.mu[1:],
-                                                                          np.diff(g.r_te.to_numpy())) if d < 0])
-    out["trend"] = trend
-    out["matched"] = matched_purity(plain)
+    return dict(table=sw, reference=ref, mus=sorted(plain.mu.unique()),
+                complete=all(len(sw[(sw.search == s) & (sw.smoothing == sm)]) == 9
+                             for s in ("Laplacian", "GTV") for sm in (False, True)))
+
+
+def mu_choice(R) -> dict | None:
+    """The rule that chose mu (settings.mu_rule of the manifest), applied to this run's own mu sweep: the mu it
+    picks per loss, every mu's score, and whether the picks are the run's mu. None while the sweep is incomplete
+    or the manifest names no rule (the runs before 2026-11-17)."""
+    sw = mu_sweep(R)
+    rule = ((R.get("manifest") or {}).get("settings") or {}).get("mu_rule")
+    if not sw or not sw["complete"] or rule is None or pick(R, "OODSelect") is None:
+        return None
+    out = mu_select.choose(R["subsets"], rule)
+    used = run_mu(R)
+    out["run_mu"] = dict(laplacian=used["Laplacian"], gtv=used["GTV"])
+    out["reproduces"] = out["mu"] == out["run_mu"]
     return out
-
-
-def matched_purity(plain: pd.DataFrame) -> dict | None:
-    """corr_te of the two losses at the same purity: each loss's corr_te interpolated linearly in purity (points
-    sorted by purity) over the purities both reach; the mean and range of GTV minus Laplacian."""
-    curves = {}
-    for s in ("GTV", "Laplacian"):
-        g = plain[plain.search == s].sort_values("purity")
-        if len(g) < 2:
-            return None
-        curves[s] = (g.purity.to_numpy(), g.r_te.to_numpy())
-    lo = max(c[0].min() for c in curves.values())
-    hi = min(c[0].max() for c in curves.values())
-    if hi <= lo:
-        return dict(overlap=None)
-    grid = np.linspace(lo, hi, 101)
-    diff = np.interp(grid, *curves["GTV"]) - np.interp(grid, *curves["Laplacian"])
-    # A loss "inverts more strongly at the same purity" only when it does so over most (>= 80%) of the purities both
-    # reach; otherwise there is no consistent winner and the paragraph's blank stays open.
-    share_gtv = float((diff < 0).mean())
-    stronger = "GTV" if share_gtv >= 0.8 else "Laplacian" if share_gtv <= 0.2 else None
-    at_points = []
-    for s, other in (("GTV", "Laplacian"), ("Laplacian", "GTV")):
-        p, r = curves[s]
-        for pi, ri in zip(p, r):
-            if lo <= pi <= hi:
-                at_points.append(dict(search=s, purity=float(pi), r_te=float(ri),
-                                      other_r_te=float(np.interp(pi, *curves[other]))))
-    return dict(overlap=(float(lo), float(hi)), mean_gtv_minus_lap=float(diff.mean()),
-                min_gtv_minus_lap=float(diff.min()), max_gtv_minus_lap=float(diff.max()),
-                share_gtv_stronger=share_gtv, stronger=stronger, at_points=at_points)
 
 
 # ------------------------------------------------------------------ numbers
@@ -542,37 +523,26 @@ def numbers(R) -> list[tuple[str, list[dict]]]:
                    f"{other.pos_points:.2f} / {other.pos_matches:.2f}; baseline {base.pos_points:.2f} / "
                    f"{base.pos_matches:.2f}"),
         ]))
-    mu = mu_sweep(R)
-    if mu:
-        tr = mu["trend"]
-        it = []
-        if "GTV" in tr and "Laplacian" in tr:
-            g, l = tr["GTV"], tr["Laplacian"]
-            it.append(item("XX 1-2: GTV purity at the smallest -> largest mu", f"{share(g['purity_lo'])} to {share(g['purity_hi'])}"))
-            it.append(item("XX 3-4: Laplacian purity at the smallest -> largest mu", f"{share(l['purity_lo'])} to {share(l['purity_hi'])}"))
-            it.append(item("XX 5-6: GTV corr_te at the smallest -> largest mu", f"{g['r_lo']:.2f} to {g['r_hi']:.2f}"))
-            it.append(item("XX 7-8: Laplacian corr_te at the smallest -> largest mu", f"{l['r_lo']:.2f} to {l['r_hi']:.2f}"))
-            mp = mu["matched"]
-            if mp and mp.get("overlap"):
-                it.append(item("XX 9 and 10: the loss that inverts more strongly at the same purity (one that does so "
-                               "over >= 80% of the purities both reach)",
-                               mp["stronger"] or "none: no consistent winner (see the next line and the mu sweep table)"))
-                it.append(item("matched purity: overlap, mean / min / max of GTV minus Laplacian corr_te, share of "
-                               "the overlap where GTV inverts more",
-                               f"[{mp['overlap'][0]:.2f}, {mp['overlap'][1]:.2f}], {mp['mean_gtv_minus_lap']:+.3f} / "
-                               f"{mp['min_gtv_minus_lap']:+.3f} / {mp['max_gtv_minus_lap']:+.3f}, "
-                               f"{mp['share_gtv_stronger']:.0%}"))
-            for x in mp.get("at_points", []) if mp else []:
-                it.append(item(f"at purity {x['purity']:.2f}: {x['search']} corr_te vs the other loss interpolated",
-                               f"{x['r_te']:+.3f} vs {x['other_r_te']:+.3f} ({x['r_te'] - x['other_r_te']:+.3f})"))
-            for name in ("GTV", "Laplacian"):
-                x = tr[name]
-                it.append(item(f"CHECK {name}: purity rises with mu (every step; Spearman)",
-                               f"{x['purity_rises']} ({x['purity_spearman']:+.2f}; drops at {', '.join(x['purity_drops']) or 'none'})"))
-                it.append(item(f"CHECK {name}: corr_te weakens with mu (every step; Spearman)",
-                               f"{x['r_weakens']} ({x['r_spearman']:+.2f}; strengthens at {', '.join(x['r_strengthens']) or 'none'})"))
-        it.append(item("grid complete (9 mu per loss)", str(mu["complete"])))
-        secs.append(("Analysis: Regularization weight (Figure fig:mu; the XX of its paragraph)", it))
+    ch = mu_choice(R)
+    if ch:
+        names = dict(laplacian="Laplacian", gtv="GTV")
+        it = [item("rule", {"R1": "R1, equal weight: the mu that maximizes purity - r_val of the search with smoothing "
+                                  "(validation models only; a tie goes to the smaller mu)",
+                            "R3": f"R3, inversion first: the highest purity among the searches with smoothing whose "
+                                  f"r_val <= {ch['r3_threshold']:.3f} (validation models only; a tie goes to the "
+                                  f"smaller mu)"}[ch["rule"]]),
+              item("chosen mu (Laplacian, GTV)", f"{ch['mu']['laplacian']:g}, {ch['mu']['gtv']:g}"),
+              item("the rule on this run's own mu sweep picks the run's mu", str(ch["reproduces"]))]
+        for loss in ("laplacian", "gtv"):
+            it.append(item(f"{names[loss]} + smoothing, by mu: score (purity, r_val)", "; ".join(
+                f"mu {x['mu']:g}: {x['score']:.3f} ({x['purity']:.2f}, {x['r_val']:+.2f})"
+                + ("" if x["eligible"] else " not eligible") + (" <- chosen" if x["chosen"] else "")
+                for x in ch["scores"][loss])))
+            x = pick(R, names[loss], REPORTED_S, True)
+            it.append(item(f"{names[loss]} + smoothing at its chosen mu: r_val, corr_te, purity, components (points)",
+                           f"{x.r_val:+.2f}, {x.r_te:+.2f}, {share(x.purity)}, {int(x.components)} "
+                           f"({int(x.comp_points)})"))
+        secs.append(("Analysis: Choice of mu (Figure fig:tradeoff; replaces the mu sensitivity paragraph)", it))
     bn = budget_numbers(R)
     if bn:
         secs.append(("Analysis: Budget (Figure fig:budgets)", [
@@ -694,7 +664,7 @@ def checks(R) -> list[tuple[str, bool, str]]:
     man = R.get("manifest") or {}
     st = man.get("settings", {})
     diff = {k: (st.get(k), v) for k, v in PAPER_SETTINGS.items() if st.get(k) != v}
-    add("run settings are the paper's (T, steps, patience, k, c, mu, seed, S, penalty)", not diff,
+    add("run settings are the paper's (T, steps, patience, k, c, mu per loss and its rule, seed, S, penalty)", not diff,
         "; ".join(f"{k}: run {a} vs paper {b}" for k, (a, b) in diff.items()) or "all equal")
     git = man.get("git", {})
     inv = man.get("invocations", [])
@@ -730,6 +700,13 @@ def checks(R) -> list[tuple[str, bool, str]]:
         g = float((p.r_te - p.r_test_search).abs().max())
         add("searches: corr_te (float64) equals the search's own value (float32) within 1e-3", g < 1e-3, f"max |diff| {g:.1e}")
         add("subsets: every subset has exactly S points", bool((t.n == t.S).all()))
+        ch = mu_choice(R)
+        if ch:
+            add(f"mu: rule {ch['rule']} on this run's own mu sweep picks the run's mu", ch["reproduces"],
+                f"rule picks {ch['mu']}, the run used {ch['run_mu']}")
+            g = ch["gtv_smoothing_check"]
+            add("mu: the chosen GTV + smoothing search has >= 3 components and r_val <= -0.5", g["ok"],
+                f"{g['components']} components, r_val {g['r_val']:+.3f}")
     m, comps = R.get("match"), R.get("components")
     if m is not None and comps is not None:
         reg = m[m.kind == "region"]

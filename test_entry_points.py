@@ -3,12 +3,14 @@
 Run from the repo root: .venv/bin/python test_entry_points.py
 
 1. --help of each script exits 0 and shows its examples; run_experiments.py --dry-run lists the 55 searches.
-2. run_experiments.py --stage all with three S = 500 searches (2 trials, 60 steps): every stage writes its outputs
-   and marks itself in manifest.json (git commit, settings, package versions, input hashes, timings); the run is not
-   "complete" (52 searches missing); a second call skips every finished unit; a missing input names the stage to run.
+2. run_experiments.py --stage all with the three S = 500 searches at the chosen mu of each loss (2 trials, 60
+   steps): every stage writes its outputs and marks itself in manifest.json (git commit, settings with the mu of each
+   loss, package versions, input hashes, timings); the run is not "complete" (52 searches missing); a second call
+   skips every finished unit; a missing input names the stage to run.
 3. make_paper.py --no-copy on that run: Tables 1-3 and the Appendix table as .tex blocks in the paper's format,
-   numbers.md with self-checks and the check against a paper file, the maps and feature figures; the budget and mu
-   figures are skipped (their searches are missing); the figure install keeps old versions as figures/old/<name>_vN.
+   numbers.md with self-checks and the check against a paper file, the maps and feature figures; the budget and
+   trade-off figures are skipped (their searches are missing); the figure install keeps old versions as
+   figures/old/<name>_vN.
 4. export_components.py --method GTV+smoothing on that run: the folder and its zip, the GeoPackage layers and the CSVs
    with the documented columns, counts that agree with the run's Table 3.
 """
@@ -32,6 +34,14 @@ import synthetic  # noqa: E402
 
 FAILS = []
 PY = sys.executable
+
+
+def main_units() -> list[str]:
+    """The three S = 500 searches of the main results: OODSelect and each loss at its chosen mu."""
+    import run_experiments as rx
+    from search import unit_name
+    return [unit_name("oodselect", 0, 500), unit_name("laplacian", rx.MU["laplacian"], 500),
+            unit_name("gtv", rx.MU["gtv"], 500)]
 
 
 def check(cond, msg):
@@ -65,20 +75,25 @@ def check_pipeline(tmp: Path) -> Path:
     import run_experiments as rx
     data = synthetic.dataset(tmp / "data")
     run = tmp / "run"
+    units = main_units()
+    gtv = units[2]
     args = ["--stage", "all", "--out", str(run), "--logs", str(tmp / "logs"), "--data", str(data),
             "--counties", str(data / "counties.parquet"), "--jobs", "3", "--trials", "2", "--max-steps", "60",
-            "--patience", "20", "--only", "oodselect_S500", "laplacian_mu3_S500", "gtv_mu3_S500"]
+            "--patience", "20", "--only", *units]
     code, out = quiet(rx.main, args)
     man = json.loads((run / "manifest.json").read_text())
     check(code == 0 and all(man["stages"][s]["status"] == "done" for s in rx.STAGES), "every stage done")
     check(man["git"]["commit"] and man["packages"]["torch"] and man["settings"]["trials"] == 2
           and any(k.endswith("dataset_FL.parquet") for k in man["inputs"]) and man["complete"] is False,
           "manifest: commit, packages, settings, input hashes; not complete (52 searches missing)")
+    check(man["settings"]["mu"] == rx.MU and man["settings"]["mu_rule"] == rx.MU_RULE
+          and man["settings"]["analyzed"] == f"GTV + smoothing, mu {rx.MU['gtv']:g}, S 500",
+          f"manifest: the mu of each loss ({man['settings']['mu']}) and the rule that chose it")
     files = ["zoo/FL_band_AE_s0.npz", "zoo/zoo.json", "data/data.json", "data/figure1.parquet",
              "data/variogram/features.csv", "shift/summary.json", "shift/per_tile.csv", "smooth/subsets.csv",
              "smooth/masks.npz", "regions/points.parquet", "regions/components.csv", "match/table.csv",
-             "match/pairs.parquet", "match/summary.json"] + [f"search/{u}/result.json" for u in
-                                                            ("oodselect_S500", "laplacian_mu3_S500", "gtv_mu3_S500")]
+             "match/pairs.parquet", "match/summary.json"] + [f"search/{u}/{f}" for u in units
+                                                            for f in ("result.json", "theta_trials.npy")]
     missing = [f for f in files if not (run / f).exists()]
     check(not missing, f"every stage's outputs ({len(files)} files){': missing ' + str(missing) if missing else ''}")
     sub = pd.read_csv(run / "smooth" / "subsets.csv")
@@ -86,12 +101,15 @@ def check_pipeline(tmp: Path) -> Path:
     t = pd.read_csv(run / "match" / "table.csv")
     check(t.kind.tolist()[-3:] == ["pooled", "other", "baseline"] and (t.kind == "region").sum() >= 1,
           f"Table 3 rows: {(t.kind == 'region').sum()} regions, all regions, Other Zone A, baseline")
-    log_ok = (tmp / "logs" / "run_experiments.log").exists() and (tmp / "logs" / "search" / "gtv_mu3_S500.log").exists()
-    check(log_ok and "search: done gtv_mu3_S500" in out, "logs: the run's and one per search; progress lines")
-    theta = np.load(run / "search" / "gtv_mu3_S500" / "theta.npy")
+    log_ok = (tmp / "logs" / "run_experiments.log").exists() and (tmp / "logs" / "search" / f"{gtv}.log").exists()
+    check(log_ok and f"search: done {gtv}" in out, "logs: the run's and one per search; progress lines")
+    theta = np.load(run / "search" / gtv / "theta.npy")
+    every = np.load(run / "search" / gtv / "theta_trials.npy")
+    check(every.shape == (2, len(theta)) and any(np.array_equal(row, theta) for row in every),
+          "theta_trials.npy holds every trial's theta, the best trial's among them")
     code, out = quiet(rx.main, args)
     check(code == 0 and "all 3 searches finished" in out and "zoo: finished before; skipped" in out
-          and np.array_equal(theta, np.load(run / "search" / "gtv_mu3_S500" / "theta.npy")),
+          and np.array_equal(theta, np.load(run / "search" / gtv / "theta.npy")),
           "a second call skips the finished units")
     try:
         quiet(rx.main, ["--stage", "shift", "--out", str(tmp / "empty"), "--logs", str(tmp / "logs2"),
@@ -120,8 +138,9 @@ def check_make_paper(tmp: Path, run: Path):
     check("## Self-checks" in numbers and "## Against the paper" in numbers and "[FAIL] run settings" in numbers,
           "numbers.md: self-checks (the test's 2 trials fail the settings check) and the paper check")
     figs = sorted(p.name for p in (run / "paper" / "figures").glob("*.pdf"))
-    check(figs == ["fig_feature_boxes.pdf", "fig_maps.pdf"] and "fig_budgets: skipped" in out and "fig_mu: skipped" in out,
-          f"figures {figs}; budgets and mu skipped while their searches are missing")
+    check(figs == ["fig_feature_boxes.pdf", "fig_maps.pdf"] and "fig_budgets: skipped" in out
+          and "fig_tradeoff: skipped" in out,
+          f"figures {figs}; budgets and trade-off skipped while their searches are missing")
     fig_dir = tmp / "figures"
     src = run / "paper" / "figures" / "fig_maps.pdf"
     first = make_paper.install(src, fig_dir)
@@ -141,9 +160,11 @@ def check_export(tmp: Path, run: Path):
     import export_components as ec
     code, out = quiet(ec.main, ["--method", "GTV+smoothing", "--run", str(run), "--out-root", str(tmp / "exports"),
                                 "--data", str(tmp / "data"), "--counties", str(tmp / "data" / "counties.parquet")])
-    folder = next(p for p in (tmp / "exports").glob("GTV+smoothing_S500_mu3_c20_*") if p.is_dir())
+    import run_experiments as rx
+    folder = next(p for p in (tmp / "exports").glob(f"GTV+smoothing_S500_mu{rx.MU['gtv']:g}_c20_*") if p.is_dir())
     zp = folder.with_suffix(".zip")
-    check(code == 0 and zp.exists() and "Table 3 check: MATCH" in out, f"{folder.name} and its zip; Table 3 check MATCH")
+    check(code == 0 and zp.exists() and "Table 3 check: MATCH" in out,
+          f"{folder.name} and its zip (mu read from the run's manifest); Table 3 check MATCH")
     names = zipfile.ZipFile(zp).namelist()
     check(any(n.endswith("regions.gpkg") for n in names) and any(n.endswith("README.md") for n in names),
           "the zip holds the GeoPackage and the README")

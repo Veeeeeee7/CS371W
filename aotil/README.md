@@ -20,7 +20,9 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 | `region_match.py` | the Region Analysis: caliper matching (95th percentile of the Zone AE nearest-match distance, same land cover, up to 5 matches, outside the region's tiles) and eta; rows for each region, all regions, Other Zone A and the Zone AE baseline | stage match, export |
 | `variogram_ranges.py` | the effective range of each feature's semivariogram (the Split paragraph's 27 km median) | stage data |
 | `fig_feature_boxes.py` | Figure 1 (the features by set) | stage data, make_paper |
-| `figures.py` | Figure 2 (maps), Figure 3 (budgets), Figure fig:mu | make_paper |
+| `figures.py` | the maps figure and the budget figure | make_paper |
+| `mu_select.py` | the choice of mu: rule R1 (largest purity minus validation correlation among the searches with smoothing, per loss) or R3 on the mu sweep at S = 500; writes `tradeoff.csv` and `choice.json` (has its own command line) | run before run_experiments; paper_numbers |
+| `fig_tradeoff.py` | the trade-off figure: purity against the validation and the test correlation of every S = 500 search, the chosen mu marked | make_paper |
 | `paper_numbers.py` | every table and number of the paper from a run folder, the self-checks and the check against the paper's text | make_paper |
 | `synthetic.py` | small synthetic datasets and cells for the checks | tests only |
 
@@ -33,8 +35,8 @@ the Pearson r of probit accuracies clamped to [1e-6, 1 - 1e-6]; weights sigmoid(
 Adam with `CosineAnnealingLR`; early stopping after 500 steps without a better validation r (at most 50,000); the theta
 at the stopping step kept; Optuna over the five released hyperparameters; Fisher 95% intervals. Where it departs: the
 budget term is the published paper's squared penalty (S - ||s||_1)^2 with lambda drawn log-uniformly from [1e-6, 1e2];
-mu > 0 adds the spatial loss to the training loss only (validation and the Optuna objective are unchanged; mu is fixed,
-never tuned); a plain loop replaces the PyTorch Lightning Trainer (same arithmetic); a trial whose r turns NaN is
+mu > 0 adds the spatial loss to the training loss only (validation and the Optuna objective are unchanged; mu is fixed
+within a search, never tuned by it: mu_select.py chooses it afterwards from the validation models); a plain loop replaces the PyTorch Lightning Trainer (same arithmetic); a trial whose r turns NaN is
 recorded as failed and the search goes on; theta's start is seeded, and each budget gets its own seed
 (seed * 1,000,003 + S), so budgets are selected independently and every search is reproducible on one thread.
 

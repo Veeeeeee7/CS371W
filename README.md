@@ -26,15 +26,20 @@ Stages, each resumable (a finished unit is skipped; `--force` redoes it) and sel
 | `zoo` | `zoo/`: the 369 grid settings fitted on the Zone AE training points, 290 kept (1 degenerate, 78 duplicates), scored on the ID and OOD test points | Models, Table tab:models |
 | `data` | `data/`: set sizes, flood shares, missing values, tile counts (50 and 110 km), variogram ranges, the 10-NN distance, Figure 1's points | Data Construction, Figure 1 |
 | `shift` | `shift/`: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach, corr_te on all Zone A | Table 1, "Aggregation hides the shift" |
-| `search` | `search/<unit>/`: 55 searches, one single-threaded process each, `--jobs` at a time: OODSelect, Laplacian (mu 3), GTV (mu 3) at 13 budgets (10 to 15,000), and the mu sweep at S = 500 (Laplacian and GTV at mu 0.01 to 100) | Table 2, Figures 3 and fig:mu |
-| `smooth` | `smooth/`: every search's subset alone and + smoothing: corr_te [95% CI], validation correlation, components, purity | Table 2, Ablation, Figures 3 and fig:mu |
-| `regions` | `regions/`: the components of GTV + smoothing at S = 500 and their county names | Figure 2, Table 3 |
+| `search` | `search/<unit>/`: 55 searches, one single-threaded process each, `--jobs` at a time: OODSelect, the Laplacian (mu 10) and GTV (mu 30) at 13 budgets (10 to 15,000), and the mu sweep at S = 500 (each loss at the other 8 values of mu from 0.01 to 100). Each search keeps the final weights of every trial (`theta_trials.npy`) | Table 2, the budget and trade-off figures |
+| `smooth` | `smooth/`: every search's subset alone and + smoothing: corr_te [95% CI], validation correlation, components, purity | Table 2, Ablation, the budget and trade-off figures |
+| `regions` | `regions/`: the components of GTV + smoothing at S = 500 (mu 30) and their county names | the maps figure, Table 3 |
 | `match` | `match/`: caliper matching of each region, all regions, Other Zone A, Zone AE baseline | Table 3 |
 
 `manifest.json` records the git commit, the settings, seeds, package versions, input file hashes and timings.
 Logs go to `logs/<run folder name>/`. Useful flags: `--out`, `--jobs`, `--dry-run` (the plan and its estimated
-time), `--only` (search names such as `gtv_mu3_S500` or `'*_S500'`). Run the full thing in the background with
+time), `--only` (search names such as `gtv_mu30_S500` or `'*_S500'`). Run the full thing in the background with
 `caffeinate -i` so the Mac does not sleep.
+
+**The mu of each loss is chosen, not fixed.** `aotil/mu_select.py` reads the mu sweep at S = 500 of a finished run and,
+for each loss, takes the mu whose search with smoothing has the largest purity minus validation correlation (rule R1;
+the test correlation is never read). Its `choice.json` is copied into `MU` at the top of `run_experiments.py`
+(Laplacian 10, GTV 30, from the 2026-11-12 sweep), and the manifest records it. A run stops when the two disagree.
 
 ### 2. `make_paper.py`: tables, numbers, figures (no torch)
 
@@ -42,17 +47,18 @@ Reads one run folder (`--run`, default the latest complete one) and
 
 - prints Tables 1-3 and the Appendix table in the terminal, and writes paste-ready LaTeX tabular blocks in the paper's
   format to `<run>/paper/tables/`;
-- writes `<run>/paper/numbers.md`: every number the prose states, by paragraph (including the XX of the
-  "Regularization weight" paragraph), the mu sweep table, the run's self-checks, and a check of every table row and
-  number against `CS371_Cho_Li/acl_latex.tex` (PASS when the paper already says it);
-- draws `fig_feature_boxes.pdf`, `fig_maps.pdf`, `fig_budgets.pdf` and `fig_mu.pdf` into `CS371_Cho_Li/figures/`
+- writes `<run>/paper/numbers.md`: every number the prose states, by paragraph, the choice of mu and the mu sweep
+  table behind it, the run's self-checks, and a check of every table row and number against
+  `CS371_Cho_Li/acl_latex.tex` (PASS when the paper already says it);
+- draws `fig_feature_boxes.pdf`, `fig_maps.pdf`, `fig_budgets.pdf` and `fig_tradeoff.pdf` into `CS371_Cho_Li/figures/`
   (a replaced file moves to `CS371_Cho_Li/figures/old/<name>_vN.pdf` first; `--no-copy` leaves the paper's folder
   alone), with PNG previews in `<run>/paper/figures/`.
 
 ### 3. `export_components.py`: the regions for GIS
 
 `--method` is one of OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing; `--S`
-(500), `--mu` (3), `--min-size` (20) and `--run` (latest complete) default to the paper's settings. Writes
+(500), `--mu` (the run's chosen mu of the method's loss, read from its manifest), `--min-size` (20) and `--run`
+(latest complete) default to the paper's settings. Writes
 `exports/<method>_S<S>_mu<mu>_c<c>_<run date>/` (README, `regions.gpkg` in EPSG:5070 with layers points, regions,
 selected_not_in_component and matches, `points.csv`, one CSV per region, `components_summary.csv`,
 `selected_not_in_component.csv`, `matches.csv`) and a `.zip` of it.

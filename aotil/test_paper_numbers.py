@@ -5,8 +5,10 @@
 1. The paper's number formats: signed cells ($-$0.97, $+$0.84), Delta cells ($-$0.034, 0.017), shares, words.
 2. paper_tables finds each table's tabular block by its label; paper_check passes rows the paper has, fails the
    others, and lists the paper rows that were not generated; a phrase passes only when the paper contains it.
-3. The Table 2 block from a hand-made subsets table, row for row in the paper's format.
-4. The mu sweep: trends (purity rising, corr_te weakening) and the matched-purity comparison of the two losses.
+3. The Table 2 block from a hand-made subsets table, row for row in the paper's format, at the mu of each loss that
+   the run's manifest records (one mu per loss; a single number in the runs before 2026-11-17).
+4. The mu sweep table and the choice of mu: the manifest's rule applied to the run's own sweep, and whether it picks
+   the run's mu.
 5. budget_numbers on a hand-made budget grid.
 """
 from __future__ import annotations
@@ -38,6 +40,10 @@ def check_formats():
           "shares, number words, math-mode thousands")
 
 
+MU = dict(laplacian=10, gtv=30)                 # the mu of each loss in the hand-made runs below
+MANIFEST = dict(settings=dict(mu=MU, mu_rule="R1"))
+
+
 TEX = r"""
 \begin{table}[t]
 \begin{tabular}{@{}lccc@{}}
@@ -66,15 +72,29 @@ def subsets_table():
             ("Laplacian", False): (-0.918, -0.951, -0.865, 7, 227, 0.5038), ("Laplacian", True): (-0.865, -0.918, -0.781, 8, 343, 0.810),
             ("GTV", False): (-0.846, -0.906, -0.753, 7, 383, 0.7864), ("GTV", True): (-0.803, -0.879, -0.688, 8, 421, 0.858)}
     for (search, sm), (r, lo, hi, c, p, pu) in vals.items():
-        rows.append(dict(search=search, smoothing=sm, S=500, mu=0 if search == "OODSelect" else 3, group="budget grid",
+        rows.append(dict(search=search, smoothing=sm, S=500, mu=MU.get(search.lower(), 0), group="budget grid",
                          r_te=r, ci_lo=lo, ci_hi=hi, components=c, comp_points=p, purity=pu))
+        if search != "OODSelect":               # the same loss at another mu: never the row of the main results
+            rows.append(dict(search=search, smoothing=sm, S=500, mu=3, group="mu sweep", r_te=-0.5, ci_lo=-0.6,
+                             ci_hi=-0.4, components=1, comp_points=20, purity=0.3))
     return pd.DataFrame(rows)
 
 
 def check_tables():
     print("2-3. tables against a paper")
     R = dict(shift=dict(corr_te_all=0.8379, corr_te_all_ci=(0.7404, 0.9010), n_test_models=58),
-             subsets=subsets_table())
+             subsets=subsets_table(), manifest=MANIFEST)
+    check(pn.run_mu(R) == {"OODSelect": 0.0, "Laplacian": 10.0, "GTV": 30.0}
+          and pn.run_mu(dict(manifest=dict(settings=dict(mu=3)))) == {"OODSelect": 0.0, "Laplacian": 3.0, "GTV": 3.0},
+          "run_mu: one mu per loss from the manifest (a single number in older runs is both losses')")
+    check(pn.pick(R, "GTV", 500, True).purity == 0.858 and pn.pick(R, "GTV", 500, True, mu=3).purity == 0.3
+          and pn.pick(R, "Laplacian").mu == 10, "pick: the row at the run's mu of the loss unless mu is given")
+    try:
+        pn.run_mu(dict(manifest=None))
+        ok = False
+    except ValueError:
+        ok = True
+    check(ok, "run_mu refuses a run whose manifest records no mu")
     t = pn.table_search(R)
     check(pn.paper_tables(TEX)["tab:search"].count("\\\\") == 8, "the paper's tab:search block is found by its label")
     res = pn.paper_check([t], [], TEX)
@@ -91,26 +111,39 @@ def check_tables():
 
 
 def check_mu():
-    print("4. the mu sweep")
+    print("4. the mu sweep and the choice of mu")
     mus = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
     rows = []
-    for i, mu in enumerate(mus):
-        rows.append(dict(search="GTV", mu=mu, S=500, smoothing=False, group="mu sweep", r_te=-0.95 + 0.02 * i,
-                         purity=0.2 + 0.08 * i, ci_lo=0, ci_hi=0, components=0, comp_points=0, r_val=-0.9))
-        rows.append(dict(search="Laplacian", mu=mu, S=500, smoothing=False, group="mu sweep", r_te=-0.97 + 0.03 * i,
-                         purity=0.1 + 0.06 * i, ci_lo=0, ci_hi=0, components=0, comp_points=0, r_val=-0.9))
-    rows.append(dict(search="OODSelect", mu=0, S=500, smoothing=False, group="budget grid", r_te=-0.97, purity=0.11,
-                     ci_lo=0, ci_hi=0, components=0, comp_points=0, r_val=-0.98))
-    sw = pn.mu_sweep(dict(subsets=pd.DataFrame(rows)))
-    g, l = sw["trend"]["GTV"], sw["trend"]["Laplacian"]
-    check(g["purity_rises"] and g["r_weakens"] and l["purity_rises"] and l["r_weakens"] and sw["complete"],
-          "both losses: purity rises and corr_te weakens with mu")
-    check(np.isclose(g["purity_lo"], 0.2) and np.isclose(g["purity_hi"], 0.84) and np.isclose(l["r_lo"], -0.97),
-          "the end points of the paragraph")
-    # At purity p, GTV's corr_te = -0.95 + (p - 0.2) / 4, the Laplacian's = -0.97 + (p - 0.1) / 2: GTV inverts more
-    # from p = 0.26 up.
-    mp = sw["matched"]
-    check(mp["stronger"] == "GTV" and mp["overlap"] == (0.2, 0.58), f"matched purity: {mp['stronger']} over {mp['overlap']}")
+    for sm in (False, True):
+        for i, mu in enumerate(mus):
+            # GTV + smoothing: purity - r_val peaks at mu = 30 (i = 7); the Laplacian's at mu = 10 (i = 6).
+            g_score, l_score = 1.5 - 0.05 * abs(i - 7), 1.4 - 0.05 * abs(i - 6)
+            for search, score in (("GTV", g_score), ("Laplacian", l_score)):
+                purity = 0.6 if sm else 0.3
+                rows.append(dict(search=search, method=search.lower(), mu=mu, S=500, smoothing=sm,
+                                 group="budget grid" if mu == MU[search.lower()] else "mu sweep", r_te=-0.7,
+                                 purity=purity, r_val=purity - score, ci_lo=0, ci_hi=0, components=5, comp_points=300))
+        rows.append(dict(search="OODSelect", method="oodselect", mu=0, S=500, smoothing=sm, group="budget grid",
+                         r_te=-0.97, purity=0.11, ci_lo=0, ci_hi=0, components=0, comp_points=0, r_val=-0.98))
+    R = dict(subsets=pd.DataFrame(rows), manifest=MANIFEST)
+    sw = pn.mu_sweep(R)
+    check(sw["complete"] and sw["mus"] == mus and len(sw["table"]) == 36 and len(sw["reference"]) == 2,
+          "the sweep table: 9 mu x 2 losses x (alone, + smoothing), and the two OODSelect rows")
+    ch = pn.mu_choice(R)
+    check(ch["rule"] == "R1" and ch["mu"] == dict(laplacian=10.0, gtv=30.0) and ch["reproduces"],
+          f"rule R1 on the run's own sweep picks the run's mu ({ch['mu']})")
+    other = dict(R, manifest=dict(settings=dict(mu=dict(laplacian=3, gtv=30), mu_rule="R1")))
+    check(pn.mu_choice(other)["reproduces"] is False, "a run at another mu does not reproduce the rule's pick")
+    full = dict(R, subsets=R["subsets"].assign(r_test_search=R["subsets"].r_te, n=500), zoo=None, data=None,
+                shift=None, match=None, components=None)
+    passed = {n: ok for n, ok, _ in pn.checks(full)}
+    check(passed.get("mu: rule R1 on this run's own mu sweep picks the run's mu") is True
+          and passed.get("mu: the chosen GTV + smoothing search has >= 3 components and r_val <= -0.5") is True,
+          "the self-checks include the rule's reproduction and the stop check of the chosen GTV search")
+    half = dict(R, subsets=R["subsets"][R["subsets"].mu != 1])
+    check(pn.mu_sweep(half)["complete"] is False and pn.mu_choice(half) is None
+          and pn.mu_choice(dict(R, manifest=dict(settings=dict(mu=3)))) is None,
+          "no choice from an incomplete sweep, or from a run whose manifest names no rule")
 
 
 def check_budgets():
@@ -122,7 +155,7 @@ def check_budgets():
             for b in budgets:
                 r = 0.5 if b == 15000 else (-0.2 if (sm and b < 50) else -0.8)
                 pur = 0.9 if search == "GTV" else 0.5
-                rows.append(dict(search=search, smoothing=sm, S=b, mu=0 if s_i == 0 else 3, group="budget grid",
+                rows.append(dict(search=search, smoothing=sm, S=b, mu=MU.get(search.lower(), 0), group="budget grid",
                                  r_te=r - (0.05 if search == "Laplacian" and sm else 0), purity=pur))
     R = dict(subsets=pd.DataFrame(rows), zoo=dict(n_ood=17346), data=None)
     bn = pn.budget_numbers(R)

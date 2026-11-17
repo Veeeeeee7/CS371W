@@ -4,14 +4,15 @@
   tables   prints Table 1 (tab:shift), Table 2 (tab:search), Table 3 (tab:regions) and the Appendix table
            (tab:models) in the terminal, and writes each as a paste-ready LaTeX tabular block in the paper's exact
            format to <run>/paper/tables/<name>.tex
-  numbers  writes <run>/paper/numbers.md: every number the prose states, by paragraph (with the XX of the
-           "Regularization weight" paragraph and the answers to its % CHECK), the mu sweep table, the self-checks
-           of the run (PASS / FAIL), and a check of every generated table row and number against the paper's text
-           (CS371_Cho_Li/acl_latex.tex; PASS when the paper already says it)
-  figures  draws fig_feature_boxes.pdf (Figure 1), fig_maps.pdf (Figure 2), fig_budgets.pdf (Figure 3) and
-           fig_mu.pdf (the mu figure) into <run>/paper/figures/ with PNG previews, and copies each PDF to
-           CS371_Cho_Li/figures/ under its plain name; a replaced file moves to CS371_Cho_Li/figures/old/<name>_vN.pdf
-           (the next free N) first, and an identical file is left alone
+  numbers  writes <run>/paper/numbers.md: every number the prose states, by paragraph, the choice of mu (the rule
+           and every mu's score) with the mu sweep table behind it, the self-checks of the run (PASS / FAIL), and a
+           check of every generated table row and number against the paper's text (CS371_Cho_Li/acl_latex.tex; PASS
+           when the paper already says it)
+  figures  draws fig_feature_boxes.pdf (Figure 1), fig_maps.pdf (the maps), fig_budgets.pdf (the budgets) and
+           fig_tradeoff.pdf (the trade-off mu is chosen from) into <run>/paper/figures/ with PNG previews, and
+           copies each PDF to CS371_Cho_Li/figures/ under its plain name; a replaced file moves to
+           CS371_Cho_Li/figures/old/<name>_vN.pdf (the next free N) first, and an identical file is left alone
+The mu of each loss is read from the run's manifest.json (settings.mu), never assumed.
 
 Examples:
   .venv/bin/python make_paper.py                                   # the latest complete run under results/
@@ -80,7 +81,9 @@ def install(src: Path, fig_dir: Path) -> str:
 def figures(R: dict, run: Path, copy: bool, fig_dir: Path, counties: Path) -> list[str]:
     import figures as fg
     import fig_feature_boxes as ffb
+    import fig_tradeoff
     import graph
+    from search import unit_name
     out_dir = run / "paper" / "figures"
     lines, made = [], []
     if R["data"] is not None and (run / "data" / "figure1.parquet").exists():
@@ -93,7 +96,8 @@ def figures(R: dict, run: Path, copy: bool, fig_dir: Path, counties: Path) -> li
     else:
         lines.append("fig_feature_boxes: skipped (run `run_experiments.py --stage data`)")
     masks_path = run / "smooth" / "masks.npz"
-    want = ("oodselect_S500", "gtv_mu3_S500+smoothing")
+    mu = pn.run_mu(R)
+    want = (unit_name("oodselect", 0, pn.REPORTED_S), unit_name("gtv", mu["GTV"], pn.REPORTED_S) + "+smoothing")
     m = np.load(masks_path) if masks_path.exists() else None
     if m is not None and all(k in m.files for k in want) and (run / "zoo" / f"{TAG}.npz").exists():
         z = np.load(run / "zoo" / f"{TAG}.npz", allow_pickle=True)
@@ -109,7 +113,8 @@ def figures(R: dict, run: Path, copy: bool, fig_dir: Path, counties: Path) -> li
                              out_dir / "fig_maps.png")
         made.append(out_dir / "fig_maps.pdf")
     else:
-        lines.append("fig_maps: skipped (needs the S = 500 OODSelect and GTV searches and `--stage smooth`)")
+        lines.append(f"fig_maps: skipped (needs the searches {want[0]} and {want[1].split('+')[0]} and "
+                     f"`--stage smooth`)")
     bg = pn.budget_grid(R)
     if bg is not None and pn.budget_numbers(R) is not None:
         fg.fig_budgets(bg, out_dir / "fig_budgets.pdf", out_dir / "fig_budgets.png")
@@ -119,14 +124,12 @@ def figures(R: dict, run: Path, copy: bool, fig_dir: Path, counties: Path) -> li
         lines.append(f"fig_budgets: skipped (budget grid incomplete: {n} of 39 searches; run "
                      f"`run_experiments.py --stage search smooth`)")
     sw = pn.mu_sweep(R)
-    if sw and sw["complete"]:
-        plain = sw["table"][~sw["table"].smoothing]
-        ref = sw["reference"].loc[False]
-        fg.fig_mu(plain, dict(r_te=float(ref.r_te), purity=float(ref.purity)), out_dir / "fig_mu.pdf",
-                  out_dir / "fig_mu.png")
-        made.append(out_dir / "fig_mu.pdf")
+    if sw and sw["complete"] and len(sw["reference"]) == 2:
+        fig_tradeoff.draw(R["subsets"], {"Laplacian": mu["Laplacian"], "GTV": mu["GTV"]},
+                          out_dir / "fig_tradeoff.pdf", out_dir / "fig_tradeoff.png")
+        made.append(out_dir / "fig_tradeoff.pdf")
     else:
-        lines.append("fig_mu: skipped (mu sweep incomplete; run `run_experiments.py --stage search smooth`)")
+        lines.append("fig_tradeoff: skipped (mu sweep incomplete; run `run_experiments.py --stage search smooth`)")
     for f in made:
         lines.append(f"drew {f} and {f.with_suffix('.png')}")
         if copy:
@@ -147,50 +150,30 @@ def mu_sweep_md(R) -> list[str]:
     sw = pn.mu_sweep(R)
     if not sw:
         return ["## The mu sweep", "", "Not in this run (run `run_experiments.py --stage search smooth`).", ""]
+    mu = pn.run_mu(R)
     rows = []
     t = sw["table"]
     ref = sw["reference"]
     for sm in (False, True):
         if sm in ref.index:
             x = ref.loc[sm]
-            rows.append(dict(loss="OODSelect", mu="0", smoothing="yes" if sm else "no",
+            rows.append(dict(loss="OODSelect", mu="0", smoothing="yes" if sm else "no", r_val=f"{x.r_val:+.3f}",
                              corr_te=f"{x.r_te:+.3f} [{x.ci_lo:+.2f}, {x.ci_hi:+.2f}]", purity=f"{x.purity:.3f}",
-                             comps=f"{int(x.components)} ({int(x.comp_points)})", r_val=f"{x.r_val:+.3f}"))
+                             comps=f"{int(x.components)} ({int(x.comp_points)})",
+                             score=f"{x.purity - x.r_val:.3f}", chosen=""))
         for loss in ("Laplacian", "GTV"):
             for _, x in t[(t.search == loss) & (t.smoothing == sm)].sort_values("mu").iterrows():
-                rows.append(dict(loss=loss, mu=f"{x.mu:g}", smoothing="yes" if sm else "no",
+                rows.append(dict(loss=loss, mu=f"{x.mu:g}", smoothing="yes" if sm else "no", r_val=f"{x.r_val:+.3f}",
                                  corr_te=f"{x.r_te:+.3f} [{x.ci_lo:+.2f}, {x.ci_hi:+.2f}]", purity=f"{x.purity:.3f}",
-                                 comps=f"{int(x.components)} ({int(x.comp_points)})", r_val=f"{x.r_val:+.3f}"))
-    out = ["## The mu sweep at S = 500 (Figure fig:mu)", "",
-           "corr_te on the 58 test models with its Fisher 95% interval; purity; # Comps (points they hold); r_val, "
-           "the correlation on the 58 validation models of the same subset.", ""]
-    out += md_table(pd.DataFrame(rows)) + [""]
-    tr = sw["trend"]
-    mp = sw["matched"]
-    if "GTV" in tr and "Laplacian" in tr and mp and mp.get("overlap"):
-        g, l = tr["GTV"], tr["Laplacian"]
-        stronger = mp["stronger"]
-        art = {"Laplacian": "the Laplacian", "GTV": "GTV"}.get(stronger, r"\textbf{XX}")
-        monotone = all(x[k] for x in (g, l) for k in ("purity_rises", "r_weakens"))
-        if not monotone or stronger is None:
-            out += ["**Caution before pasting:** " + ("the trends are not monotone in mu (see the % CHECK answers below "
-                    "and the table), so the end points alone do not describe them. " if not monotone else "")
-                    + ("Neither loss inverts more over most of the purities both reach, so the loss blank stays XX."
-                       if stronger is None else ""), ""]
-        out += ["Paragraph \"Regularization weight\" with its XX filled (Victor and Claude chat edit the prose):", "",
-                f"> As $\\mu$ grows, purity rises from {g['purity_lo']:.2f} to {g['purity_hi']:.2f} for GTV and from "
-                f"{l['purity_lo']:.2f} to {l['purity_hi']:.2f} for the Laplacian, while $\\text{{corr}}_\\text{{te}}$ "
-                f"weakens from ${g['r_lo']:.2f}$ to ${g['r_hi']:.2f}$ and from ${l['r_lo']:.2f}$ to ${l['r_hi']:.2f}$. "
-                f"At the same purity, {art} inverts more strongly. A user who needs a stronger inversion can therefore "
-                f"lower $\\mu$ or choose {art}, at the cost of coherence.", "",
-                "Answers to the % CHECK (see the Analysis section of numbers above): purity rises with mu at every "
-                f"step for GTV: {g['purity_rises']}, for the Laplacian: {l['purity_rises']}; corr_te weakens at every "
-                f"step for GTV: {g['r_weakens']}, for the Laplacian: {l['r_weakens']}. Over the purities both reach "
-                f"({mp['overlap'][0]:.2f} to {mp['overlap'][1]:.2f}), GTV minus Laplacian corr_te at equal purity is "
-                f"{mp['mean_gtv_minus_lap']:+.3f} on average (range {mp['min_gtv_minus_lap']:+.3f} to "
-                f"{mp['max_gtv_minus_lap']:+.3f}; GTV inverts more on {mp['share_gtv_stronger']:.0%} of that range).",
-                ""]
-    return out
+                                 comps=f"{int(x.components)} ({int(x.comp_points)})",
+                                 score=f"{x.purity - x.r_val:.3f}",
+                                 chosen="chosen" if sm and np.isclose(x.mu, mu[loss]) else ""))
+    out = ["## The mu sweep at S = 500 (the data of Figure fig:tradeoff)", "",
+           f"The run's mu: Laplacian {mu['Laplacian']:g}, GTV {mu['GTV']:g}, chosen on the rows with smoothing from "
+           f"r_val and purity only (see \"Analysis: Choice of mu\" above). r_val: the correlation on the 58 validation "
+           f"models; corr_te: on the 58 test models, with its Fisher 95% interval (never used for the choice); "
+           f"purity; # Comps (points they hold); score = purity - r_val (rule R1's).", ""]
+    return out + md_table(pd.DataFrame(rows)) + [""]
 
 
 def write_numbers(R, run: Path, tabs: list[dict], paper: Path) -> tuple[Path, int, int, int]:

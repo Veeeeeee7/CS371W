@@ -19,9 +19,10 @@ theta ~ N(0, I) from seed_eff * 100,003 + t, so every budget is searched indepen
 reproducible on one thread.
 
 run_experiments.py starts one process per search (`python aotil/search.py --cell-dir ... --S 500 --method gtv
---mu 3 --out ...`), single-threaded; nothing else should call the command line. Writes, in --out:
-  theta.npy     the final weights theta of the best trial (float32, one per OOD point)
-  trials.csv    one row per trial (hyperparameters, steps, last and best validation correlation, soft total)
+--mu 30 --out ...`), single-threaded; nothing else should call the command line. Writes, in --out:
+  theta.npy         the final weights theta of the best trial (float32, one per OOD point)
+  theta_trials.npy  the final weights of every trial (float32, T x m; row t = trial t, NaN for a failed trial)
+  trials.csv        one row per trial (hyperparameters, steps, last and best validation correlation, soft total)
   result.json   the search's summary (written last: a unit is finished when it exists)
 """
 from __future__ import annotations
@@ -100,7 +101,7 @@ def model_split(n_models: int):
 
 
 def unit_name(method: str, mu: float, S: int) -> str:
-    """The run folder's name of one search: oodselect_S500, laplacian_mu3_S500, gtv_mu0.01_S500."""
+    """The run folder's name of one search: oodselect_S500, laplacian_mu10_S500, gtv_mu0.01_S500."""
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {METHODS}")
     if method == "oodselect":
@@ -314,8 +315,9 @@ def run_search(Z, acc, split, S: int, *, n_trials: int, max_epochs: int,
                log_every: int = 10, reg: str = "laplacian"):
     """The authors' Optuna search (tune_hparams, run_optuna): minimise the last validation r over
     their five hyperparameters. Returns (best trial, its theta, a DataFrame with one record per
-    trial). Trial t trains from seed * 100_003 + t, and the TPE sampler is seeded with `seed`.
-    reg picks the spatial loss on L's graph (spatial_term)."""
+    trial, the final theta of every trial as a float32 array of n_trials x points whose row t is
+    trial t, NaN for a failed trial). Trial t trains from seed * 100_003 + t, and the TPE sampler is
+    seeded with `seed`. reg picks the spatial loss on L's graph (spatial_term)."""
     import optuna
     torch = _torch()
     penalty_low, penalty_high, penalty_log = PENALTY_RANGE
@@ -366,7 +368,10 @@ def run_search(Z, acc, split, S: int, *, n_trials: int, max_epochs: int,
     study = optuna.create_study(direction="minimize", sampler=sampler)
     study.optimize(objective, n_trials=n_trials, catch=())
     best = study.best_trial
-    return best, thetas[best.number], pd.DataFrame(records)
+    theta_trials = np.full((n_trials, Z.shape[1]), np.nan, np.float32)
+    for number, theta in thetas.items():
+        theta_trials[number] = theta
+    return best, thetas[best.number], pd.DataFrame(records), theta_trials
 
 
 def fisher_ci(r: float, n: int, level: float = 0.95) -> tuple[float, float]:
@@ -383,7 +388,8 @@ def fisher_ci(r: float, n: int, level: float = 0.95) -> tuple[float, float]:
 def run_unit(cell_dir: Path, tag: str, out: Path, S: int, method: str, mu: float, *,
              knn: int = KNN, trials: int = N_TRIALS, max_steps: int = MAX_STEPS,
              patience: int = PATIENCE, seed: int = 0, threads: int = 1) -> dict:
-    """Search one (method, mu, S) on the cell and write theta.npy, trials.csv and result.json to out."""
+    """Search one (method, mu, S) on the cell and write theta.npy, theta_trials.npy, trials.csv and result.json
+    to out."""
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {METHODS}")
     if (method == "oodselect") != (mu == 0):
@@ -415,8 +421,9 @@ def run_unit(cell_dir: Path, tag: str, out: Path, S: int, method: str, mu: float
     # given S, which pairs them.
     seed_eff = seed * 1_000_003 + S
     t0 = time.time()
-    best, theta, records = run_search(Z, acc, split, S, n_trials=trials, max_epochs=max_steps,
-                                      patience=patience, seed=seed_eff, L=L, mu=mu, knn=knn, reg=reg)
+    best, theta, records, theta_trials = run_search(Z, acc, split, S, n_trials=trials, max_epochs=max_steps,
+                                                    patience=patience, seed=seed_eff, L=L, mu=mu, knn=knn,
+                                                    reg=reg)
     secs = time.time() - t0
 
     r_train = hard_corr(Z[selection], acc[selection], theta, S)
@@ -438,6 +445,7 @@ def run_unit(cell_dir: Path, tag: str, out: Path, S: int, method: str, mu: float
 
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / "theta.npy", theta)
+    np.save(out / "theta_trials.npy", theta_trials)
     records.to_csv(out / "trials.csv", index=False)
     tmp = out / "result.json.tmp"
     tmp.write_text(json.dumps(result, indent=2))
