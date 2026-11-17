@@ -63,6 +63,16 @@ Reads one run folder (`--run`, default the latest complete one) and
 selected_not_in_component and matches, `points.csv`, one CSV per region, `components_summary.csv`,
 `selected_not_in_component.csv`, `matches.csv`) and a `.zip` of it.
 
+### 4. After a run: the significance tests and breakdowns
+
+Three modules read a finished run folder and write into it (each has `--help`; none starts a search):
+
+```bash
+.venv/bin/python aotil/trial_tests.py --run results/2026-11-17             # <run>/tests/: purity across trials
+.venv/bin/python aotil/perf.py --run results/2026-11-17                    # <run>/perf/: recall, specificity, class shares, runtimes
+.venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8   # <run>/region_tests/: regions vs. random regions
+```
+
 ## Layout
 
 - `aotil/`: the library the three scripts import (`aotil/README.md` lists the modules).

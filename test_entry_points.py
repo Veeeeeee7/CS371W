@@ -13,6 +13,8 @@ Run from the repo root: .venv/bin/python test_entry_points.py
    figures/old/<name>_vN.
 4. export_components.py --method GTV+smoothing on that run: the folder and its zip, the GeoPackage layers and the CSVs
    with the documented columns, counts that agree with the run's Table 3.
+5. The analysis modules on that run: trial_tests (the purity tests across trials), perf (recall and specificity
+   shift, class shares, runtimes) and region_tests (regions against random same-size regions) write their tables.
 """
 from __future__ import annotations
 
@@ -181,6 +183,42 @@ def check_export(tmp: Path, run: Path):
           and len(pts) + len(layers["selected_not_in_component"]) == 500, "counts agree with Table 3 and the 500 points")
 
 
+def check_analyses(tmp: Path, run: Path):
+    print("5. trial_tests, perf and region_tests")
+    import perf
+    import region_tests
+    import trial_tests
+    out = trial_tests.run(run)
+    t = out["table"]
+    check(len(t) == 18 and (t.n == 2).all() and int(t.p_raw.notna().sum()) == 15
+          and all((run / "tests" / f).exists() for f in ("trial_tests.csv", "trial_values.csv", "tab_trial_tests.tex")),
+          "trial_tests: six groups for K = 20, 10 and all (the test run has 2 trials); five tests each")
+    out = perf.run(run, tmp / "data" / "dataset_FL.parquet")
+    ls = out["label_shift"]["table"]
+    check(out["accuracy_check"] == 0 and set(ls.metric) == {"acc", "recall", "specificity"} and len(out["class_share"]) == 6
+          and all((run / "perf" / f).exists() for f in ("label_shift.csv", "tab_label_shift.tex", "subset_class_share.csv",
+                                                        "runtime.csv")),
+          "perf: recall and specificity (accuracy equals the shift stage's), six class shares, runtimes")
+    # The synthetic regions (three 40-point cells each) are larger than any connected piece of the synthetic pools,
+    # so the full run stops; the draws are checked on the first 15 points' worth of each region instead.
+    try:
+        region_tests.run(run, tmp / "data", n_draws=4, jobs=1)
+        stopped = False
+    except SystemExit as e:
+        stopped = "no connected piece" in str(e)
+    S = region_tests.load(run, tmp / "data")
+    san = region_tests.sanity(S)
+    S["members"] = {c: cols[:15] for c, cols in S["members"].items()}
+    null = region_tests.all_draws(S, 4, 1, tmp / "data")
+    names = dict(zip(S["comps"].component.astype(int), S["comps"].name))
+    table = region_tests.test_table(san["observed"], null, names)
+    n_regions = len(S["members"])
+    check(stopped and san["check"]["ok"] and len(table) == 4 * (n_regions + 1) and len(null) == 2 * 4 * (n_regions + 1)
+          and (null[null.component >= 0]["size"] == 15).all() and "tabular" in region_tests.latex(table),
+          f"region_tests: the scorer reproduces Table 3; {n_regions} regions and the pooled row x 2 pools x 2 metrics; "
+          f"a region larger than every piece of a pool stops the run")
+
+
 def main() -> int:
     check_help()
     with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +226,7 @@ def main() -> int:
         run = check_pipeline(tmp)
         check_make_paper(tmp, run)
         check_export(tmp, run)
+        check_analyses(tmp, run)
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

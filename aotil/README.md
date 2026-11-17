@@ -1,7 +1,8 @@
 # aotil: the library behind the three entry points
 
-`run_experiments.py`, `make_paper.py` and `export_components.py` (repo root) import these modules; none of them is
-run on its own (search.py's command line is the worker `run_experiments.py` starts for each search). Models trained
+`run_experiments.py`, `make_paper.py` and `export_components.py` (repo root) import these modules. Five have a command
+line of their own: `search.py` (the worker `run_experiments.py` starts for each search), `mu_select.py` (run on a
+finished mu sweep, before a run), and `trial_tests.py`, `perf.py`, `region_tests.py` (run on a finished run folder). Models trained
 on FEMA Zone AE points (detailed studies) are scored on held-out Zone AE points (in-distribution, ID) and on Zone A
 points (approximate studies, out-of-distribution, OOD) in the same 50 km test tiles. Terms: a *cell* is one model
 population, stored as `<tag>.npz` and `<tag>_models.csv` (the paper's is `FL_band_AE_s0`); a *component* (region)
@@ -24,6 +25,9 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 | `mu_select.py` | the choice of mu: rule R1 (largest purity minus validation correlation among the searches with smoothing, per loss) or R3 on the mu sweep at S = 500; writes `tradeoff.csv` and `choice.json` (has its own command line) | run before run_experiments; paper_numbers |
 | `fig_tradeoff.py` | the trade-off figure: purity against the validation and the test correlation of every S = 500 search, the chosen mu marked | make_paper |
 | `paper_numbers.py` | every table and number of the paper from a run folder, the self-checks and the check against the paper's text | make_paper |
+| `trial_tests.py` | is GTV + smoothing the most coherent search? Purity of the 20 best trials of each S = 500 search (from `theta_trials.npy`), Mann-Whitney against the other searches, Wilcoxon (paired by trial) against GTV alone, Holm; own command line, writes `<run>/tests/` | after a run |
+| `perf.py` | recall and specificity from Zone AE to Zone A (pooled and per tile, as Table tab:shift), the flood share of each S = 500 subset, runtimes; own command line, writes `<run>/perf/` | after a run |
+| `region_tests.py` | each region of Table tab:regions against 1,000 random connected regions of the same size from the rest of Zone A and from Zone AE (eta and unmatched share, one-sided, Holm across regions); own command line, writes `<run>/region_tests/` | after a run |
 | `synthetic.py` | small synthetic datasets and cells for the checks | tests only |
 
 ## How `search.py` follows the authors' code
