@@ -2,7 +2,7 @@
 
 This file lists changes Victor wants made in this repo. Read it before starting any task. Work from the top down. When an item is finished, move it to Done with the date and the report it produced. Do not delete it. Victor comes from CS, not GIS, so explain GIS terms in CS terms in anything you write for him.
 
-Last updated: 2026-11-07 (items 1 to 6 done; item 7 opened: the revised Experiments section).
+Last updated: 2026-11-17 (items 1 to 9 done; no open item).
 
 ## Standing rules for the paper (`CS371_Cho_Li/`)
 
@@ -20,6 +20,21 @@ None.
 - **Caveat for Limitations.** Victor removed this sentence from Approach 3.4 and wants to use it in the Limitations paragraph later: "During the search, however, the weights are soft and spread over all m points, and B_S only bounds their total from below, so the strength of the penalty can still vary with S." It describes the softplus penalty. Revisit it after item 1. If the soft total ends near S under the squared penalty, the caveat may no longer apply. *2026-10-24 rerun:* the soft total ends within 0.3 points of S in the six main runs at S = 250, 500 and 1,000, and within 6% of S in all 24 grid runs (under softplus: 262 to 11,464), so the caveat's premise ("only bounds their total from below") is gone; four control or μ-sweep runs with λ ≈ 1e-6 end far from S. See `docs/RUN-SQUARED-PENALTY-2026-10-24.md` §5 item 9. *2026-10-25:* three GTV grid runs also end far from S (S = 20: 2.0; 250: 0.5; 750: 647), for the same reason (`docs/RUN-RERUN-ALL-2026-10-25.md` §6). *2026-11-06 (grid population):* the main runs at S = 250, 500 and 1,000 end within 0.4 points of S, but 11 of the 81 runs end more than 6% from S (5 grid runs, μ = 10 at S = 250, and 5 shuffled controls), for the same reason (`docs/RUN-ZOO-GRIDS-2026-11-06.md` §8). *2026-11-07 (the w9 soil experiment, not the paper's run):* the main Laplacian run at S = 500 ends at 459 (best trial λ ≈ 1e-6), 8% below S; S = 250 and 1,000 end within 0.3 points; 16 of 81 runs end more than 6% from S (`docs/RUN-SOIL-W9-2026-11-07.md` §7). Victor decides.
 
 ## Done
+
+### 9. Choose mu from the validation trade-off, rerun everything, add significance tests
+
+Asked by Victor on 2026-11-17: `docs/PROMPT-MU-TRADEOFF-2026-11-17.md` (brief: `docs/TASK-MU-TRADEOFF-2026-11-17.md`),
+with rule R1.
+
+**Done 2026-11-17 by Claude Code.** Report: `docs/RUN-MU-TRADEOFF-2026-11-17.md`. Branch `mu-tradeoff` (snapshot
+`20b4e1f`; not pushed). Run `results/2026-11-17` (logs `logs/2026-11-17/`), export
+`exports/GTV+smoothing_S500_mu30_c20_2026-11-17.zip`. `CS371_Cho_Li/` was not edited.
+- Rule R1 picks mu = 10 for the Laplacian and mu = 30 for GTV. The rerun reproduces every result it shares with
+  2026-11-12 bit for bit (zoo, data, shift, 31 searches).
+- GTV + smoothing at S = 500 now gives 4 regions holding 479 points (purity 0.91, corr_te -0.80), with pooled eta
+  0.49 (was 8 regions, 421 points, 0.86, -0.80, 0.62).
+- Open for Victor and Claude (chat): the Budget and Ablation paragraphs no longer hold as written at the new mu, and
+  only one of the four regions is significantly above random regions in eta (report sections 3.6, 3.7 and 7).
 
 ### 8. Final pipeline: the code matches the finished paper, three entry points, the last experiments
 
