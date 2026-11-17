@@ -6,7 +6,7 @@
 2. label_shift on a hand-made cell with known answers: pooled and per-tile recall and specificity; a tile without
    flood points in one zone is skipped for recall only, one without non-flood points for specificity only; the
    accuracy row is shift.py's; Holm over the two metrics.
-3. The LaTeX table in Table 1's layout.
+3. The LaTeX table in the layout of the paper's Table 1 (one row per metric).
 4. class_share from stored masks, and runtime from result.json files.
 """
 from __future__ import annotations
@@ -117,9 +117,10 @@ def check_label_shift():
 def check_latex(table):
     print("3. the LaTeX table")
     tex = perf.latex_label_shift(table).splitlines()
-    check(tex[0] == r"\begin{tabular}{@{}lcc@{}}" and tex[4].startswith("ID recall & 0.") and tex[6].startswith(r"$\Delta$ Recall & ")
-          and tex[7] == r"\midrule" and tex[8].startswith("ID specificity & ") and tex[10].startswith(r"$\Delta$ Specificity & ")
-          and len(tex) == 13 and "$-$0." in tex[10], "Table 1's layout: ID, OOD and Delta rows per metric, $-$ for a negative Delta")
+    check(tex[0] == r"\begin{tabular}{@{}lcccc@{}}" and r"\multicolumn{3}{c}{\textbf{Per tile}}" in tex[2]
+          and tex[6].startswith("Recall & 0.") and tex[7].startswith("Specificity & ") and tex[6].count("&") == 4
+          and len(tex) == 10 and "$-$0." in tex[7] and tex[6].rstrip().endswith("] \\\\"),
+          "the paper's Table 1 layout: one row per metric (pooled Delta; per tile ID, OOD, Delta [CI]), $-$ for a negative Delta")
 
 
 def check_share_and_runtime():

@@ -21,7 +21,7 @@
                    (manifest.json).
 
 Writes <run>/perf/: label_shift.csv, label_shift_per_tile.csv, label_shift_strict_ties.csv, tab_label_shift.tex
-(Table 1's layout), subset_class_share.csv, runtime.csv. Command line: .venv/bin/python aotil/perf.py --run results/2026-11-17
+(the layout of the paper's Table 1), subset_class_share.csv, runtime.csv. Command line: .venv/bin/python aotil/perf.py --run results/2026-11-17
 """
 from __future__ import annotations
 
@@ -117,23 +117,23 @@ def label_shift(z, tile_id: np.ndarray, tie_to_class0: bool = True) -> dict:
 
 
 def latex_label_shift(table: pd.DataFrame) -> str:
-    """Recall and specificity in Table 1's layout: ID, OOD and Delta rows, pooled and per tile with 95% intervals."""
+    """Recall and specificity in the layout of the paper's Table 1 (tab:shift): one row per metric with the pooled
+    Delta, then per tile the ID value, the OOD value and Delta with its 95% interval."""
     def share(x):
         return f"{x:.3f}"
 
     def gap(x):
         return ("$-$" if x < 0 else "") + f"{abs(x):.3f}"
-    lines = [r"\begin{tabular}{@{}lcc@{}}", r"\toprule", r"\textbf{Metric} & \textbf{Pooled} & \textbf{Per tile} \\",
-             r"\midrule"]
-    rows = [r for r in table.itertuples() if r.metric in LABEL_METRICS]
-    for k, r in enumerate(rows):
-        nm = NAMES[r.metric]
-        lines += [f"ID {nm} & {share(r.pooled_id)} & {share(r.tile_id)} [{share(r.ci_id_lo)}, {share(r.ci_id_hi)}] \\\\",
-                  f"OOD {nm} & {share(r.pooled_ood)} & {share(r.tile_ood)} [{share(r.ci_ood_lo)}, {share(r.ci_ood_hi)}] \\\\",
-                  f"$\\Delta$ {nm[0].upper() + nm[1:]} & {gap(r.pooled_delta)} & {gap(r.tile_delta)} "
-                  f"[{gap(r.ci_delta_lo)}, {gap(r.ci_delta_hi)}] \\\\"]
-        if k < len(rows) - 1:
-            lines.append(r"\midrule")
+    lines = [r"\begin{tabular}{@{}lcccc@{}}", r"\toprule",
+             r" & \textbf{Pooled} & \multicolumn{3}{c}{\textbf{Per tile}} \\",
+             r"\cmidrule(lr){2-2}\cmidrule(l){3-5}",
+             r"\textbf{Metric} & $\boldsymbol{\Delta}$ & \textbf{ID} & \textbf{OOD} & $\boldsymbol{\Delta}$ "
+             r"\textbf{[95\% CI]} \\", r"\midrule"]
+    for r in table.itertuples():
+        if r.metric in LABEL_METRICS:
+            nm = NAMES[r.metric]
+            lines.append(f"{nm[0].upper() + nm[1:]} & {gap(r.pooled_delta)} & {share(r.tile_id)} & {share(r.tile_ood)} & "
+                         f"{gap(r.tile_delta)} [{gap(r.ci_delta_lo)}, {gap(r.ci_delta_hi)}] \\\\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
