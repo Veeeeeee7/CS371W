@@ -7,8 +7,7 @@
   fig_budgets  Figure fig:budgets: corr_te (top) and purity (bottom) of OODSelect, the Laplacian and GTV (each loss
                at the run's chosen mu) against the budget S; left each search alone, right followed by smoothing.
                Dotted line S = 500.
-Adapted from results/2026-11-11/paper_figures/fig_maps.py and fig_budgets.py (same fonts, colours and sizes). The
-trade-off figure that mu is chosen from is fig_tradeoff.py, in the same style. Colours: the dataviz categorical
+The figure mu is chosen from (rule R1's score against mu) is fig_tradeoff.py, in the same style. Colours: the dataviz categorical
 slots 1-3 for the searches, in fixed order.
 PDFs are written without a creation date, so the same data gives the same bytes.
 """

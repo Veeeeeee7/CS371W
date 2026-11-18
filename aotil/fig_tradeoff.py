@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""The trade-off figure (Figure fig:tradeoff): purity against the correlation of every search at S = 500, the picture
-mu is chosen from. It replaces the mu sweep figure.
+"""The figure mu is chosen from (Figure fig:tradeoff): the score of rule R1 against mu at S = 500.
 
-Two panels with a shared purity axis: left the correlation on the 58 validation models (r_val, the panel the choice
-uses), right on the 58 test models (corr_te, shown only as the held-out result of that choice). One line per loss
-through the mu grid in increasing mu: solid with filled markers for the search followed by smoothing, dashed with
-open markers for the search alone. OODSelect (mu = 0) is one point each way. A ring marks each loss's chosen mu on
-its smoothed line; a few mu values are written next to their points (each loss's chosen mu, and the two ends of
-GTV's line; the Laplacian's ends lie on top of its other points). More negative x is a stronger inversion and higher
-y a more coherent subset, so the best searches lie towards the upper left.
+One panel. The score of a search is the purity of its smoothed subset minus that subset's correlation on the 58
+validation models (purity - r_val), which is exactly what aotil/mu_select.py maximizes. One line per loss through the
+mu grid (log axis, every grid value is a tick). Higher is better: a more coherent subset and a stronger (more
+negative) inversion both raise the score. The chosen mu is not marked in the figure; the paper's caption names it.
+The test models are not drawn, since the choice never reads them.
 
-  draw(table, chosen, out, preview)   table: the run's subsets at S = 500 (search, mu, smoothing, r_val, r_te, purity);
-                                      chosen: {"Laplacian": mu, "GTV": mu}
-Same fonts, colours and sizes as figures.py (the dataviz categorical slots 1-3, in the same order). make_paper.py
-calls it; on its own: .venv/bin/python aotil/fig_tradeoff.py --run results/2026-11-17
+  draw(table, chosen, out, preview)   table: the run's subsets at S = 500 (search, mu, smoothing, r_val, purity);
+                                      chosen: {"Laplacian": mu, "GTV": mu}, only checked to be on the grid
+Same fonts, colours and sizes as figures.py (the dataviz categorical slots 2-3 for the two losses, as there).
+make_paper.py calls it; on its own: .venv/bin/python aotil/fig_tradeoff.py --run results/2026-11-17
 """
 from __future__ import annotations
 
@@ -28,90 +25,54 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.ticker import NullLocator  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from figures import GRID, INK, INK2, MUTED, SERIES, SMALL, _save  # noqa: E402
+from figures import GRID, SERIES, SMALL, _save  # noqa: E402
 
 REPORTED_S = 500
-SURFACE = "white"
-PANELS = (("r_val", "Validation models"), ("r_te", "Test models"))
 MINUS = "\N{MINUS SIGN}"
-# The mu values written next to their points on the smoothed lines, besides each loss's chosen mu (always written),
-# with each label's offset in points per panel: (dx, dy, horizontal alignment, vertical alignment). Placed by hand
-# for the paper's run so that no label sits on a line; a label without an entry goes to the right of its point.
-RIGHT, ABOVE, BELOW = (4, 0, "left", "center"), (0, 4.5, "center", "bottom"), (0, -4.5, "center", "top")
-LABELS = {("GTV", 0.01): dict(r_val=RIGHT, r_te=RIGHT),
-          ("GTV", 30.0): dict(r_val=ABOVE, r_te=ABOVE),
-          ("GTV", 100.0): dict(r_val=BELOW, r_te=RIGHT),
-          ("Laplacian", 10.0): dict(r_val=(-5, 0.5, "right", "center"), r_te=(-4.5, 3, "right", "center"))}
 
 
-def _label(ax, x, y, text, dx, dy, ha, va):
-    ax.annotate(text, (x, y), xytext=(dx, dy), textcoords="offset points", fontsize=5.6, color=INK2, ha=ha, va=va,
-                zorder=7)
+def scores(table: pd.DataFrame) -> pd.DataFrame:
+    """The smoothed searches at S = 500 with score = purity - r_val (rule R1's score), sorted by loss and mu."""
+    t = table[table.S == REPORTED_S] if "S" in table.columns else table
+    t = t[t.smoothing.astype(bool) & (t.mu > 0)].drop_duplicates(["search", "mu"])
+    return t.assign(score=t.purity - t.r_val).sort_values(["search", "mu"])
 
 
 def draw(table: pd.DataFrame, chosen: dict, out: Path, preview: Path | None = None) -> None:
-    """Draw the figure from the subsets at S = 500 and the chosen mu of each loss."""
-    t = table[table.S == REPORTED_S] if "S" in table.columns else table
-    t = t.assign(smoothing=t.smoothing.astype(bool))
+    """Draw the score of every mu for the two losses. The chosen mu is only checked to be on the run's grid."""
+    t = scores(table)
     with plt.rc_context(SMALL):
-        fig, axes = plt.subplots(1, 2, figsize=(3.03, 2.25), sharex=True, sharey=True,
-                                 gridspec_kw=dict(wspace=0.08, left=0.13, right=0.985, top=0.80, bottom=0.165))
-        (name0, color0, marker0), losses = SERIES[0], SERIES[1:]
-        for ax, (col, title) in zip(axes, PANELS):
-            for name, color, marker in losses:
-                for sm in (False, True):
-                    g = t[(t.search == name) & (t.smoothing == sm)].sort_values("mu")
-                    ax.plot(g[col], g.purity, color=color, lw=1.1 if sm else 0.8, ls="-" if sm else (0, (3, 2)),
-                            marker=marker, ms=2.9, mew=0.6, mec=color, mfc=color if sm else SURFACE,
-                            alpha=1.0 if sm else 0.75, zorder=4 if sm else 3)
-                    if not sm:
-                        continue
-                    labelled = {m for (n, m) in LABELS if n == name} | {float(chosen[name])}
-                    for mu in sorted(labelled):
-                        row = g[np.isclose(g.mu, mu)]
-                        if row.empty:
-                            continue
-                        x, y = float(row[col].iloc[0]), float(row.purity.iloc[0])
-                        _label(ax, x, y, f"{mu:g}", *LABELS.get((name, mu), {}).get(col, RIGHT))
-                        if np.isclose(mu, chosen[name]):
-                            ax.plot([x], [y], marker="o", ms=6.2, mfc="none", mec=INK, mew=0.8, ls="", zorder=6)
-            for sm in (False, True):
-                g = t[(t.search == name0) & (t.smoothing == sm)]
-                if len(g):
-                    ax.plot(g[col], g.purity, marker=marker0, ms=3.3, mew=0.6, mec=color0,
-                            mfc=color0 if sm else SURFACE, ls="", zorder=5)
-            ax.set_title(title, pad=2)
-            ax.grid(True, color=GRID, lw=0.5)
-            ax.set_axisbelow(True)
-            for side in ("top", "right"):
-                ax.spines[side].set_visible(False)
-        lo = min(float(t.r_val.min()), float(t.r_te.min()))
-        hi = max(float(t.r_val.max()), float(t.r_te.max()))
-        lo, hi = np.floor(lo * 10 - 1e-9) / 10, np.ceil(hi * 10 + 1e-9) / 10
-        axes[0].set_xlim(lo - 0.02, hi + 0.02)
-        ticks = np.round(np.arange(lo, hi - 0.05, 0.2), 1)        # no tick at the right end: its label would run
-        axes[0].set_xticks(ticks)                                  # into the next panel's first one
-        axes[0].set_xticklabels([f"{MINUS}{abs(v):g}" if v < 0 else f"{v:g}" for v in ticks])
-        axes[0].set_ylim(0, 1.0)
-        axes[0].set_yticks([0, 0.25, 0.5, 0.75, 1])
-        axes[0].set_yticklabels(["0", "", "0.5", "", "1"])
-        axes[0].set_ylabel("Purity")
-        axes[0].set_xlabel(r"corr$_\mathrm{val}$ ($\leftarrow$ stronger inversion)", labelpad=2)
-        axes[1].set_xlabel(r"corr$_\mathrm{te}$ ($\leftarrow$ stronger inversion)", labelpad=2)
-
-        def series(name, color, marker):
-            return Line2D([0], [0], color=color, lw=1.1, marker=marker, ms=2.9, mew=0, label=name)
-        handles = [Line2D([0], [0], color=color0, ls="", marker=marker0, ms=3.3, mew=0, label=name0),
-                   *(series(*s) for s in losses),
-                   Line2D([0], [0], color=INK2, lw=1.1, marker="o", ms=2.9, mew=0.6, mec=INK2, mfc=INK2,
-                          label="+ smoothing"),
-                   Line2D([0], [0], color=INK2, lw=0.8, ls=(0, (3, 2)), marker="o", ms=2.9, mew=0.6, mec=INK2,
-                          mfc=SURFACE, label="search alone"),
-                   Line2D([0], [0], ls="", marker="o", ms=6.2, mfc="none", mec=INK, mew=0.8, label=r"chosen $\mu$")]
-        fig.legend(handles=handles, loc="upper center", ncol=3, frameon=False, handlelength=2.2, columnspacing=1.0,
-                   labelspacing=0.25, bbox_to_anchor=(0.56, 1.005))
+        fig, ax = plt.subplots(figsize=(3.03, 1.8))
+        fig.subplots_adjust(left=0.135, right=0.985, top=0.87, bottom=0.2)
+        grid = set()
+        for name, color, marker in SERIES[1:]:
+            g = t[t.search == name]
+            ax.plot(g.mu, g.score, color=color, lw=1.1, marker=marker, ms=3.2, mew=0, zorder=4)
+            if int(np.isclose(g.mu, float(chosen[name])).sum()) != 1:
+                raise ValueError(f"{name}: the chosen mu {chosen[name]} is not on the grid of the run")
+            grid |= set(g.mu.astype(float))
+        ticks = sorted(grid)
+        ax.set_xscale("log")
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{m:g}" for m in ticks])
+        ax.xaxis.set_minor_locator(NullLocator())
+        ax.set_xlim(ticks[0] / 1.5, ticks[-1] * 1.5)
+        lo, hi = np.floor(t.score.min() * 10 - 1e-9) / 10, np.ceil(t.score.max() * 10 + 1e-9) / 10
+        ax.set_ylim(lo, hi)
+        ax.set_yticks(np.round(np.arange(lo, hi + 1e-9, 0.2), 1))
+        ax.set_xlabel(r"Regularization weight $\mu$", labelpad=2)
+        ax.set_ylabel(f"Purity {MINUS} " + r"corr$_\mathrm{val}$")
+        ax.grid(True, axis="y", color=GRID, lw=0.5)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        handles = [Line2D([0], [0], color=color, lw=1.1, marker=marker, ms=3.2, mew=0, label=name)
+                   for name, color, marker in SERIES[1:]]
+        fig.legend(handles=handles, loc="upper center", ncol=2, frameon=False, handlelength=2.2, columnspacing=1.4,
+                   bbox_to_anchor=(0.56, 1.01))
         _save(fig, out, preview)
 
 

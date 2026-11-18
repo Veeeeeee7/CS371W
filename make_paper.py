@@ -9,7 +9,7 @@
            check of every generated table row and number against the paper's text (CS371_Cho_Li/acl_latex.tex; PASS
            when the paper already says it)
   figures  draws fig_feature_boxes.pdf (Figure 1), fig_maps.pdf (the maps), fig_budgets.pdf (the budgets) and
-           fig_tradeoff.pdf (the trade-off mu is chosen from) into <run>/paper/figures/ with PNG previews, and
+           fig_tradeoff.pdf (rule R1's score against mu, what mu is chosen from) into <run>/paper/figures/ with PNG previews, and
            copies each PDF to CS371_Cho_Li/figures/ under its plain name; a replaced file moves to
            CS371_Cho_Li/figures/old/<name>_vN.pdf (the next free N) first, and an identical file is left alone
 The mu of each loss is read from the run's manifest.json (settings.mu), never assumed.

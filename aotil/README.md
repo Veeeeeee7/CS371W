@@ -23,7 +23,7 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 | `fig_feature_boxes.py` | Figure 1 (the features by set) | stage data, make_paper |
 | `figures.py` | the maps figure and the budget figure | make_paper |
 | `mu_select.py` | the choice of mu: rule R1 (largest purity minus validation correlation among the searches with smoothing, per loss) or R3 on the mu sweep at S = 500; writes `tradeoff.csv` and `choice.json` (has its own command line) | run before run_experiments; paper_numbers |
-| `fig_tradeoff.py` | the trade-off figure: purity against the validation and the test correlation of every S = 500 search, the chosen mu marked | make_paper |
+| `fig_tradeoff.py` | the figure mu is chosen from: rule R1's score (purity minus validation correlation of the search with smoothing) against mu at S = 500, one line per loss | make_paper |
 | `paper_numbers.py` | every table and number of the paper from a run folder, the self-checks and the check against the paper's text | make_paper |
 | `trial_tests.py` | is GTV + smoothing the most coherent search? Purity of the 20 best trials of each S = 500 search (from `theta_trials.npy`), Mann-Whitney against the other searches, Wilcoxon (paired by trial) against GTV alone, Holm; own command line, writes `<run>/tests/` | after a run |
 | `perf.py` | recall and specificity from Zone AE to Zone A (pooled and per tile, as Table tab:shift), the flood share of each S = 500 subset, runtimes; own command line, writes `<run>/perf/` | after a run |

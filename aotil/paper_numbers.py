@@ -301,8 +301,8 @@ def render(table: dict) -> str:
 
 # ------------------------------------------------------------------ the mu sweep
 def mu_sweep(R) -> dict | None:
-    """The mu sweep at S = 500: one row per (loss, mu, smoothing) and the OODSelect reference rows (the data of the
-    trade-off figure, fig_tradeoff)."""
+    """The mu sweep at S = 500: one row per (loss, mu, smoothing) and the OODSelect reference rows. The rows with
+    smoothing are what the figure fig_tradeoff draws (as purity - r_val against mu)."""
     t = R["subsets"]
     if t is None:
         return None
