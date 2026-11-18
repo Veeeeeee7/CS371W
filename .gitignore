@@ -4,11 +4,15 @@
 Claude outputs/
 refs/
 CS371_Cho_Li/
-data/interim/
-data/raw/
+# data/: only the paper's dataset is in the repository; the data build writes the rest
+data/*
+!data/processed_v4/
 __pycache__/
 logs/
 results/
 exports/
 figures/
 tests/
+# internal notes, kept outside the repository
+docs/
+_to_delete/

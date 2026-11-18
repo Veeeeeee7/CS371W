@@ -1,6 +1,6 @@
-# Mapping generalization failures in FEMA flood maps (CS371W)
+# Spatially Regularized Search for Generalization Failures in Geographic Information Systems
 
-Code for the paper in `CS371_Cho_Li/acl_latex.tex`: models trained on FEMA Zone AE flood-map points (detailed
+Code for the paper by Kevin Cho and Victor Li (CS371W, Emory University): models trained on FEMA Zone AE flood-map points (detailed
 studies) are tested on Zone A points (approximate studies); OODSelect, and OODSelect with a Laplacian or graph total
 variation (GTV) spatial loss, search for Zone A subsets where accuracy-on-the-line inverts, and the regions those
 subsets form are matched to held-out Zone AE points to separate covariate shift from concept shift.
@@ -48,11 +48,11 @@ Reads one run folder (`--run`, default the latest complete one) and
 - prints Tables 1-3 and the Appendix table in the terminal, and writes paste-ready LaTeX tabular blocks in the paper's
   format to `<run>/paper/tables/`;
 - writes `<run>/paper/numbers.md`: every number the prose states, by paragraph, the choice of mu and the mu sweep
-  table behind it, the run's self-checks, and a check of every table row and number against
-  `CS371_Cho_Li/acl_latex.tex` (PASS when the paper already says it);
-- draws `fig_feature_boxes.pdf`, `fig_maps.pdf`, `fig_budgets.pdf` and `fig_tradeoff.pdf` into `CS371_Cho_Li/figures/`
-  (a replaced file moves to `CS371_Cho_Li/figures/old/<name>_vN.pdf` first; `--no-copy` leaves the paper's folder
-  alone), with PNG previews in `<run>/paper/figures/`.
+  table behind it, the run's self-checks, and, when the paper's LaTeX source is at `CS371_Cho_Li/acl_latex.tex`
+  (not part of this repository; `--paper` points elsewhere), a check of every table row and number against it;
+- draws `fig_feature_boxes.pdf`, `fig_maps.pdf`, `fig_budgets.pdf` and `fig_tradeoff.pdf` into `<run>/paper/figures/`
+  with PNG previews, and copies the PDFs to `CS371_Cho_Li/figures/` (a replaced file moves to
+  `CS371_Cho_Li/figures/old/<name>_vN.pdf` first; `--no-copy` skips the copy).
 
 ### 3. `export_components.py`: the regions for GIS
 
@@ -80,8 +80,10 @@ Three modules read a finished run folder and write into it (each has `--help`; n
   `subset_nfhl.py`, `pull_gis_lines.py`, `pull_land_mask.py`, `sample_points.py`, `fetch_nhdplus_fl.sh`,
   `prep_nhdplus_units.py`, `pull_hydro.py`, `pull_soil_points.py` (with `pull_ssurgo.py`'s Soil Data Access helpers)
   and `pull_gee.py` produce the points and the nine features of `data/processed_v4/dataset_FL.parquet`
-  (`data/processed_v4/FEATURES.txt` names each feature's source).
-- `docs/`: task briefs and run reports, newest first by date in their names.
+  (`data/processed_v4/FEATURES.txt` names each feature's source). The Earth Engine scripts read the Cloud project
+  from `--project` or `$EE_PROJECT`.
+- `make_fema_map.py`: the reference map of the Zone A and Zone AE polygons over Florida (needs the data build's
+  interim files).
 
 ## Checks
 

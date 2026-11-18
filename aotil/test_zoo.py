@@ -19,7 +19,7 @@ duplicate drop). Run from the repo root:
    predictions on the ID test points and the OOD points equal those of a model earlier in grid
    order ("duplicate", the first in grid order kept, duplicate_of naming it); a model that agrees
    on one half only is kept; degenerate models never count as the first; the order is the grid's.
-5b. model_inputs (D5): one 0/1 column per class of each categorical feature, from the full
+5b. model_inputs: one 0/1 column per class of each categorical feature, from the full
    dataset (fixed and complete: a class absent from a subset keeps its column, no reference
    column dropped), NaN in all of a feature's columns where it is missing, numeric features as
    they are, in FEATURES.txt order; a class that is not a whole number or a clashing column raises.

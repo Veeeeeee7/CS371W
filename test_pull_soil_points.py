@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-Checks for pull_soil_points.py (the two SSURGO soil predictors, coded as
-docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D4 fixes them for data/processed_v4). Run from the repo
-root:
+Checks for pull_soil_points.py (the two SSURGO soil predictors, coded as in
+data/processed_v4). Run from the repo root:
 
     .venv/bin/python test_pull_soil_points.py
 
@@ -10,13 +9,13 @@ Synthetic rows with known answers, no network (a fake SDA answers the queries):
 1. flood_code: each of the six classes, null -> NaN, any other class raises.
 2. dominant_components: the highest comppct_r; a tie goes to majcompflag 'Yes', then to the lowest
    cokey; a null percentage ranks last.
-3. fluvial_code (D4, binary): "Typic Fluvaquents" and "Fluvaquentic Endoaquepts" are fluvial 1
+3. fluvial_code (binary): "Typic Fluvaquents" and "Fluvaquentic Endoaquepts" are fluvial 1
    (any case), other subgroups and a null subgroup 0; a water unit and no map unit are NaN.
 4. resolve_mukeys: a point on an edge between two map units takes the smaller mukey (n_mukeys 2),
    a repeated mukey counts once, a point with no hit gets NA and 0.
 5. code_points end to end: the water rule of pull_ssurgo.WATER_MU on the name ("Water", "Waters of
    the Gulf", "Dredge channel" are water; "Arents-Water complex" is not); a water unit is NaN in
-   both soil features, also when it carries a flood class (D4); the survey versions.
+   both soil features, also when it carries a flood class; the survey versions.
 6. The SDA side: the VALUES rows and their WKT, an unsafe point_id refused, a batch that SDA calls
    too big halved until it passes, the per-batch cache reused, the batched and one-point lookups
    compared.

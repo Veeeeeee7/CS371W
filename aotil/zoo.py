@@ -9,15 +9,14 @@ the ID half (training zone) and the OOD half (other zone) cover the same ground.
 The population is one model per setting of a fixed hyperparameter grid per family (GRIDS, the
 paper's Table tab:models), so models differ only by family and setting: every model trains on all
 features and all training rows of the cell. Some settings are deliberately weak, to spread ID
-accuracy. Two drop rules run after fitting, in this order (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md
-D6). A model that predicts flood for fewer than 5% or more than 95% of the ID test points is
+accuracy. Two drop rules run after fitting, in this order. A model that predicts flood for fewer than 5% or more than 95% of the ID test points is
 degenerate (is_degenerate): its accuracy on any subset only reflects the subset's share of
 positives, which the subset search could exploit. A model whose 0/1 predictions on every ID test
 point and every OOD point equal those of a model earlier in grid order is a duplicate: the first
 in grid order is kept. Each setting draws its estimator seed from the cell seed in grid order, so
 any one model can be refitted alone (through cell_data and fit_one).
 
-The model inputs (model_inputs, D5): each numeric feature as is, and each categorical feature of
+The model inputs (model_inputs): each numeric feature as is, and each categorical feature of
 CATEGORICAL one-hot encoded, one 0/1 column per class present in the full dataset (a fixed list,
 no dropped reference column). A point missing a categorical feature has NaN in all of that
 feature's columns; families with an imputer fill each column with its training median, hgb and
@@ -82,8 +81,7 @@ CATEGORICAL = ("landcover", "soil_floodfreq", "soil_fluvclass")
 # or 95% is kept.
 DEGENERATE_CUT = Fraction(1, 20)
 
-# The hyperparameter grids (docs/TASK-ZOO-GRIDS-2026-11-06.md section 2, the paper's Table
-# tab:models). Every combination of a family's axes is one model. Settings not named here are the
+# The hyperparameter grids (the paper's Table tab:models). Every combination of a family's axes is one model. Settings not named here are the
 # library defaults, apart from the fixed ones in build. The families are fitted in sorted
 # code-name order and each family's settings in itertools.product order over its axes as listed
 # (first axis slowest), which is also the order of the estimator seeds (zoo_specs).

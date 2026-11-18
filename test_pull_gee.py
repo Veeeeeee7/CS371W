@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Checks for the terrain variability of pull_gee.py (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D3)
+Checks for the terrain variability of pull_gee.py
 and its merge into another folder. Run from the repo root:
 
     .venv/bin/python test_pull_gee.py [--online]
@@ -164,7 +164,7 @@ def check_online():
     print("4. the 300 m radius on a synthetic DEM (Earth Engine)")
     ee = pg.ee
     try:
-        ee.Initialize(project=os.environ.get("EE_PROJECT", "cs371w-gis"))
+        ee.Initialize(project=os.environ.get("EE_PROJECT"))
         ee.Number(1).getInfo()
     except Exception as e:
         print(f"  skip  no Earth Engine login ({str(e)[:80]})")
