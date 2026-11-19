@@ -45,8 +45,8 @@ the test correlation is never read). Its `choice.json` is copied into `MU` at th
 
 Reads one run folder (`--run`, default the latest complete one) and
 
-- prints Tables 1-3 and the Appendix table in the terminal, and writes paste-ready LaTeX tabular blocks in the paper's
-  format to `<run>/paper/tables/`;
+- prints Tables 1-3, Table tab:perf (after `aotil/perf.py`, below) and the Appendix table in the terminal, and writes
+  paste-ready LaTeX tabular blocks in the paper's format to `<run>/paper/tables/`;
 - writes `<run>/paper/numbers.md`: every number the prose states, by paragraph, the choice of mu and the mu sweep
   table behind it, the run's self-checks, and, when the paper's LaTeX source is at `CS371_Cho_Li/acl_latex.tex`
   (not part of this repository; `--paper` points elsewhere), a check of every table row and number against it;
@@ -65,11 +65,12 @@ selected_not_in_component and matches, `points.csv`, one CSV per region, `compon
 
 ### 4. After a run: the significance tests and breakdowns
 
-Three modules read a finished run folder and write into it (each has `--help`; none starts a search):
+Three modules read a finished run folder and write into it (each has `--help`; none starts a search). Run them before
+`make_paper.py`, which reads `perf/by_model_strength.csv` for Table tab:perf:
 
 ```bash
 .venv/bin/python aotil/trial_tests.py --run results/2026-11-17             # <run>/tests/: purity across trials
-.venv/bin/python aotil/perf.py --run results/2026-11-17                    # <run>/perf/: recall, specificity, class shares, runtimes
+.venv/bin/python aotil/perf.py --run results/2026-11-17                    # <run>/perf/: the shift by model strength (Table tab:perf), recall, specificity, class shares, runtimes
 .venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8   # <run>/region_tests/: regions vs. random regions
 ```
 

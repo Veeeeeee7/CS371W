@@ -118,7 +118,7 @@ def load(run: Path) -> dict:
     R = dict(run=run, manifest=js("manifest.json"), zoo=js("zoo/zoo.json"), data=js("data/data.json"),
              shift=js("shift/summary.json"), per_tile=csv("shift/per_tile.csv"), subsets=csv("smooth/subsets.csv"),
              components=csv("regions/components.csv"), match=csv("match/table.csv"),
-             match_summary=js("match/summary.json"))
+             match_summary=js("match/summary.json"), perf_strength=csv("perf/by_model_strength.csv"))
     if R["subsets"] is not None:
         R["subsets"]["smoothing"] = R["subsets"].smoothing.astype(bool)
     return R
@@ -254,6 +254,33 @@ def table_regions(R):
                 head=["Region", "# Points", "Unmatched", "eta"], rows=txt_rows, tex=tex)
 
 
+QUARTER_LABELS = {"Weakest 25%": "Weakest", "Second 25%": "Second", "Third 25%": "Third", "Strongest 25%": "Strongest",
+                  "All models": "All models"}
+
+
+def table_perf(R):
+    """Table tab:perf from perf/by_model_strength.csv (aotil/perf.py): the per-tile Delta of each quarter."""
+    t = R["perf_strength"]
+    d = t.pivot(index="group", columns="metric", values="delta")
+    tex_rows, txt_rows = [], []
+    for group, label in QUARTER_LABELS.items():
+        if group == "All models":
+            tex_rows.append(r"\midrule")
+            txt_rows.append(None)
+        cells = [d.loc[group, m] for m in ("acc", "auc", "f1")]
+        tex_rows.append(f"{label} & " + " & ".join(gap(x, 3) for x in cells) + r" \\")
+        txt_rows.append([label, *(gap(x, 3, False) for x in cells)])
+    head = (r"\textbf{Quartile} & \textbf{Accuracy} $\boldsymbol{\Delta}$ & \textbf{AUROC} $\boldsymbol{\Delta}$ & "
+            r"\textbf{F1} $\boldsymbol{\Delta}$ \\")
+    tex = "\n".join([r"\begin{tabular}{@{}lccc@{}}", r"\toprule", head, r"\midrule", *tex_rows, r"\bottomrule",
+                     r"\end{tabular}"])
+    n = t[t.group == "All models"].n_models.iloc[0]
+    return dict(name="tab_perf", label="tab:perf",
+                title=f"Table tab:perf: per-tile Delta (ID - OOD) of each quarter of the {n} models by pooled ID "
+                      f"accuracy (positive: worse on Zone A)", head=["Quartile", "Accuracy Delta", "AUROC Delta", "F1 Delta"],
+                rows=txt_rows, tex=tex)
+
+
 def table_models(R):
     fam = R["zoo"]["families"]
     tex_rows, txt_rows = [], []
@@ -279,6 +306,8 @@ def tables(R) -> list[dict]:
             out.append(table_search(R))
     if R["match"] is not None and R["match_summary"] is not None:
         out.append(table_regions(R))
+    if R.get("perf_strength") is not None:
+        out.append(table_perf(R))
     if R["zoo"] is not None:
         out.append(table_models(R))
     return out
@@ -598,6 +627,9 @@ def numbers(R) -> list[tuple[str, list[dict]]]:
                              f"with {int(g.comp_points)} points in {word(g.components)} components"))
         if rows:
             secs.append(("Analysis: Ablation (smoothing)", rows))
+    ps = R.get("perf_strength")
+    if ps is not None:
+        secs.append(("Analysis: Performance by model strength (Table tab:perf)", perf_items(ps, item)))
     if z:
         fam_secs = R["manifest"]["stages"].get("zoo", {}).get("fit_secs") if R.get("manifest") else None
         searches = R["subsets"]
@@ -614,6 +646,55 @@ def numbers(R) -> list[tuple[str, list[dict]]]:
             item("median search wall time (this run, searches run in parallel)", f"{med / 60:.1f} min" if med else "n/a"),
         ]))
     return secs
+
+
+def perf_items(t: pd.DataFrame, item) -> list[dict]:
+    """The numbers of the paragraph "Group by model strength" from perf/by_model_strength.csv."""
+    quarters = list(QUARTER_LABELS)[:4]
+    g = {m: t[t.metric == m].set_index("group") for m in ("acc", "auc", "f1")}
+    weak, strong = quarters[0], quarters[3]
+    names = dict(acc="accuracy", auc="AUROC", f1="F1")
+    sig = [q for q in quarters if all(g[m].loc[q, "holm_p_quarters"] <= 0.05 for m in g)]
+    strong_all = all(g[m].loc[strong, "models_worse"] == 1 for m in g)
+    p_strong = max(g[m].loc[strong, "holm_p_quarters"] for m in g)
+    acc_d = [g["acc"].loc[q, "delta"] for q in quarters]
+    n_strong = int(g["acc"].loc[strong, "n_models"])
+    items = [
+        item("models per quartile (by pooled ID accuracy, weakest first)",
+             ", ".join(str(int(g["acc"].loc[q, "n_models"])) for q in quarters)),
+        item("tiles (accuracy and F1, AUROC)", f"{int(g['acc'].n_tiles.iloc[0])}, {int(g['auc'].n_tiles.iloc[0])}"),
+        item("the accuracy Delta grows with the strength of the models", str(bool(np.all(np.diff(acc_d) > 0))),
+             None),
+        item("weakest quartile: accuracy Delta; share of its models less accurate on Zone A",
+             f"{gap(acc_d[0], 3, False)}; {100 * g['acc'].loc[weak, 'models_worse']:.0f}%",
+             f"only {pct(g['acc'].loc[weak, 'models_worse'])} of its models are less accurate there"),
+        item("weakest quartile: AUROC and F1 Delta",
+             f"{gap(g['auc'].loc[weak, 'delta'], 3, False)}, {gap(g['f1'].loc[weak, 'delta'], 3, False)}",
+             f"it does lose {gap(g['auc'].loc[weak, 'delta'], 3)} AUROC and {gap(g['f1'].loc[weak, 'delta'], 3)} F1"),
+        item("strongest quartile: accuracy, AUROC, F1 Delta",
+             ", ".join(gap(g[m].loc[strong, "delta"], 3, False) for m in g),
+             f"The strongest quartile loses {gap(g['acc'].loc[strong, 'delta'], 3)} accuracy, "
+             f"{gap(g['auc'].loc[strong, 'delta'], 3)} AUROC, and {gap(g['f1'].loc[strong, 'delta'], 3)} F1"),
+        item("strongest quartile: share of its models worse on Zone A (accuracy, AUROC, F1)",
+             ", ".join(f"{g[m].loc[strong, 'models_worse']:.2f}" for m in g),
+             f"all {n_strong} of its models do worse on Zone A in every metric" if strong_all else None),
+        item("quartiles significant in all three metrics (Wilcoxon over the tiles, Holm over the four quartiles, "
+             "p <= 0.05)", ", ".join(QUARTER_LABELS[q] for q in sig) or "none"),
+        item("strongest quartile: largest Holm p of the three metrics", f"{p_strong:.3f}",
+             f"Holm's correction over the four quartiles, $p\\leq{p_strong:.3f}$" if sig == [strong] else None),
+        item("per-tile ID accuracy: second and strongest quartile",
+             f"{g['acc'].loc[quarters[1], 'id']:.3f}, {g['acc'].loc[strong, 'id']:.3f}",
+             f"ID accuracy rises from {g['acc'].loc[quarters[1], 'id']:.3f} in the second quartile to "
+             f"{g['acc'].loc[strong, 'id']:.3f} in the strongest"),
+        item("per-tile OOD accuracy by quartile", ", ".join(f"{g['acc'].loc[q, 'ood']:.3f}" for q in quarters)),
+    ]
+    for m in g:
+        items.append(item(f"{names[m]}: Delta [95% CI], tiles worse, Wilcoxon p, Holm p, models worse, by quartile",
+                          "; ".join(f"{QUARTER_LABELS[q]} {gap(r.delta, 3, False)} [{gap(r.ci_lo, 3, False)}, "
+                                    f"{gap(r.ci_hi, 3, False)}], {int(r.tiles_worse)}/{int(r.n_tiles)}, "
+                                    f"{r.wilcoxon_p:.4f}, {r.holm_p_quarters:.4f}, {r.models_worse:.2f}"
+                                    for q, r in g[m].loc[quarters].iterrows())))
+    return items
 
 
 def budget_numbers(R) -> dict | None:
@@ -728,12 +809,30 @@ def checks(R) -> list[tuple[str, bool, str]]:
                 int(base.n) == z["n_id"] - ms["pool_dropped"], f"{int(base.n)} = {z['n_id']} - {ms['pool_dropped']}")
         add("regions: no tie for the majority county", not bool(comps.majority_tie.any()),
             ", ".join(comps.name[comps.majority_tie]) or "none")
+    ps = R.get("perf_strength")
+    if ps is not None and s:
+        gaps = []
+        for m in ("acc", "auc", "f1"):
+            a, ref = ps[(ps.metric == m) & (ps.group == "All models")].iloc[0], s["metrics"][m]
+            gaps += [abs(a.id - ref["tile_id"]), abs(a.ood - ref["tile_ood"]), abs(a.delta - ref["tile_delta"]),
+                     abs(a.wilcoxon_p - ref["wilcoxon_p"]), float(int(a.n_tiles) != int(ref["n_tiles"]))]
+        add("perf: the All models rows of Table tab:perf equal Table tab:shift (per tile)", max(gaps) <= 1e-12,
+            f"max |diff| {max(gaps):.1e}")
+        add("perf: the quartiles hold every model", int(ps[ps.metric == "acc"].n_models.iloc[:4].sum())
+            == int(ps[(ps.metric == "acc") & (ps.group == "All models")].n_models.iloc[0]))
     return out
 
 
 # ------------------------------------------------------------------ the paper
+def strip_comments(tex: str) -> str:
+    """The LaTeX source without its comments (an unescaped % to the end of the line): a commented-out table or
+    sentence is not in the paper."""
+    return re.sub(r"(?<!\\)%.*", "", tex)
+
+
 def paper_tables(tex: str) -> dict:
-    """label -> the tabular block of each table environment of the paper."""
+    """label -> the tabular block of each table environment of the paper (comments left out)."""
+    tex = strip_comments(tex)
     out = {}
     for env in re.finditer(r"\\begin\{table\*?\}(.*?)\\end\{table\*?\}", tex, re.S):
         body = env.group(1)
@@ -764,7 +863,7 @@ def paper_check(tabs: list[dict], secs: list, tex: str) -> list[tuple[str, str, 
         extra = [r for r in theirs if r not in mine]
         if extra:
             out.append((f"{t['label']}: paper rows not generated", "FAIL", " | ".join(extra)))
-    flat = _norm(tex)
+    flat = _norm(strip_comments(tex))
     for title, items in secs:
         for it in items:
             if it.get("phrase"):

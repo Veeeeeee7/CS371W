@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Turn one run folder of run_experiments.py into the paper's tables, numbers and figures (no torch; seconds).
 
-  tables   prints Table 1 (tab:shift), Table 2 (tab:search), Table 3 (tab:regions) and the Appendix table
-           (tab:models) in the terminal, and writes each as a paste-ready LaTeX tabular block in the paper's exact
-           format to <run>/paper/tables/<name>.tex
+  tables   prints Table 1 (tab:shift), Table 2 (tab:search), Table 3 (tab:regions), Table tab:perf (once
+           aotil/perf.py has written <run>/perf/by_model_strength.csv) and the Appendix table (tab:models) in the
+           terminal, and writes each as a paste-ready LaTeX tabular block in the paper's exact format to
+           <run>/paper/tables/<name>.tex
   numbers  writes <run>/paper/numbers.md: every number the prose states, by paragraph, the choice of mu (the rule
            and every mu's score) with the mu sweep table behind it, the self-checks of the run (PASS / FAIL), and a
            check of every generated table row and number against the paper's text (CS371_Cho_Li/acl_latex.tex; PASS
-           when the paper already says it)
+           when the paper already says it; LaTeX comments are not the paper's text)
   figures  draws fig_feature_boxes.pdf (Figure 1), fig_maps.pdf (the maps), fig_budgets.pdf (the budgets) and
            fig_tradeoff.pdf (rule R1's score against mu, what mu is chosen from) into <run>/paper/figures/ with PNG previews, and
            copies each PDF to CS371_Cho_Li/figures/ under its plain name; a replaced file moves to

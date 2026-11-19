@@ -13,7 +13,7 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 |---|---|---|
 | `zoo.py` | the 369 settings of the model grids (Table tab:models), one-hot inputs for land cover and the two soil classes, the drop rules (degenerate: flood predicted for < 5% or > 95% of the ID test points; duplicate: the same 0/1 predictions as an earlier setting), the 70/30 tile split; writes the cell | stage zoo, data |
 | `cells.py` | `load_cell`, the one way every stage reads a cell | search, stages |
-| `shift.py` | Table tab:shift: pooled and per-tile accuracy, AUROC and F1 over all models, t-intervals over the tiles, Wilcoxon signed-rank + Holm, Palm Beach, corr_te on all Zone A | stage shift |
+| `shift.py` | Table tab:shift: pooled and per-tile accuracy, AUROC and F1 over all models (`tile_values`: each model's value in each tile), t-intervals over the tiles, Wilcoxon signed-rank + Holm, Palm Beach, corr_te on all Zone A | stage shift, perf |
 | `search.py` | the subset search (Algorithm alg:spatial): OODSelect as its authors released it (probit Pearson loss, squared budget penalty, Adam with a cosine learning rate, 100 Optuna TPE trials, patience 500), plus the Laplacian or GTV loss mu R(s) / (S k); one process per search | stage search |
 | `graph.py` | the symmetric 10-NN graph in EPSG:3086, its Laplacian, purity, components (ids by size) | search, smooth, regions, figures |
 | `subsets.py` | a subset evaluated: corr_te with its Fisher interval, validation correlation, components, purity, tiles; the post-hoc smoothing (I + D)^-1 (I + A) s (Equation eq:smooth), computed on the complement sigmoid(-theta) | stage smooth, export |
@@ -24,9 +24,9 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 | `figures.py` | the maps figure and the budget figure | make_paper |
 | `mu_select.py` | the choice of mu: rule R1 (largest purity minus validation correlation among the searches with smoothing, per loss) or R3 on the mu sweep at S = 500; writes `tradeoff.csv` and `choice.json` (has its own command line) | run before run_experiments; paper_numbers |
 | `fig_tradeoff.py` | the figure mu is chosen from: rule R1's score (purity minus validation correlation of the search with smoothing) against mu at S = 500, one line per loss | make_paper |
-| `paper_numbers.py` | every table and number of the paper from a run folder, the self-checks and the check against the paper's text | make_paper |
+| `paper_numbers.py` | every table and number of the paper from a run folder, the self-checks and the check against the paper's text (comments left out) | make_paper |
 | `trial_tests.py` | is GTV + smoothing the most coherent search? Purity of the 20 best trials of each S = 500 search (from `theta_trials.npy`), Mann-Whitney against the other searches, Wilcoxon (paired by trial) against GTV alone, Holm; own command line, writes `<run>/tests/` | after a run |
-| `perf.py` | recall and specificity from Zone AE to Zone A (pooled and per tile, as Table tab:shift), the flood share of each S = 500 subset, runtimes; own command line, writes `<run>/perf/` | after a run |
+| `perf.py` | Table tab:perf: the per-tile shift of each quarter of the models by pooled ID accuracy (as Table tab:shift, with Wilcoxon + Holm over the quarters; all models must equal Table tab:shift); recall and specificity from Zone AE to Zone A, the flood share of each S = 500 subset, runtimes; own command line, writes `<run>/perf/` | after a run; make_paper |
 | `region_tests.py` | each region of Table tab:regions against 1,000 random connected regions of the same size from the rest of Zone A and from Zone AE (eta and unmatched share, one-sided, Holm across regions); own command line, writes `<run>/region_tests/` | after a run |
 | `synthetic.py` | small synthetic datasets and cells for the checks | tests only |
 

@@ -8,6 +8,12 @@
    accuracy row is shift.py's; Holm over the two metrics.
 3. The LaTeX table in the layout of the paper's Table 1 (one row per metric).
 4. class_share from stored masks, and runtime from result.json files.
+5. by_strength on a hand-made cell with known answers: the four quarters by pooled ID accuracy (numpy.array_split,
+   weakest first), each quarter's per-tile ID, OOD and Delta, the share of its models worse on Zone A, Holm over the
+   four quarters only; the All models rows equal shift.py's summary (check_strength), and a tile count that
+   disagrees with the summary stops the run.
+6. On the stored 2026-11-17 run, when it exists: the All models rows equal shift/summary.json, and the quarters'
+   per-tile Delta are those of the paper's Table tab:perf.
 """
 from __future__ import annotations
 
@@ -154,11 +160,85 @@ def check_share_and_runtime():
         check(rt.iloc[-2].secs == 0.6 and rt.iloc[-1].secs == 4000.0, "the smoothing and the search stage from the manifest")
 
 
+def synthetic_shift(z: dict, tile_id: np.ndarray) -> dict:
+    """shift.py's summary of a hand-made cell (point ids, a model table and a point table made up around it)."""
+    n = z["S_id"].shape[0]
+    models = pd.DataFrame(dict(kind=["rf"] * n, auc_id=np.linspace(0.7, 0.8, n), auc_ood=np.linspace(0.7, 0.8, n)))
+    z2 = dict(z, point_id=np.array([f"O{i}" for i in range(len(z["y_ood"]))]),
+              point_id_id=np.array([f"I{i}" for i in range(len(z["y_id"]))]))
+    ds = pd.DataFrame(dict(point_id=list(z2["point_id"]) + list(z2["point_id_id"]),
+                           tile_50km=list(z["tile_50km"]) + list(tile_id), meta_point_county="12001")).set_index("point_id")
+    return shift.shift(z2, models, ds)["summary"]
+
+
+def check_strength():
+    print("5. by_strength")
+    # four kinds of model, two copies each (8 models, quarters of 2), listed weakest first on ID. Within every tile
+    # each kind is right on the same share of flood and non-flood points: ID 0.6, 0.7, 0.8, 0.9; OOD 0.7, 0.65,
+    # 0.7, 0.7 in tiles A to D and 0.7, 0.65, 0.75, 0.6 in tile E. Per tile, Delta of the kinds: -0.1, +0.05,
+    # +0.1, +0.2 (A to D) and -0.1, +0.05, +0.05, +0.3 (E).
+    blocks = []
+    for tile in "ABCDE":
+        ood = [0.7, 0.65, 0.75, 0.6] if tile == "E" else [0.7, 0.65, 0.7, 0.7]
+        for label in (0, 1):
+            blocks += [("id", tile, label, 20, [0.6, 0.7, 0.8, 0.9]), ("ood", tile, label, 20, ood)]
+    z, tile_id = cell(blocks, copies=2)
+    v = shift.tile_values(z, tile_id)
+    t = perf.by_strength(v)
+    acc = t[t.metric == "acc"].set_index("group")
+    check(list(t.columns) == perf.STRENGTH_COLS and len(t) == 15
+          and list(acc.index) == [*perf.QUARTERS, perf.ALL_MODELS], "15 rows: 3 metrics x (4 quarters + all models)")
+    q = perf.quarters(v["Zi"].mean(1))
+    check([list(map(int, g)) for _, g in q[:4]] == [[0, 1], [2, 3], [4, 5], [6, 7]] and len(q[4][1]) == 8,
+          "the quarters by pooled ID accuracy, weakest first")
+    check(np.allclose(acc.id_acc_pooled[:4], [0.6, 0.7, 0.8, 0.9]) and np.allclose(acc.id[:4], [0.6, 0.7, 0.8, 0.9])
+          and np.allclose(acc.ood[:4], [0.7, 0.65, 0.71, 0.68]), "each quarter's pooled and per-tile ID, per-tile OOD")
+    check(np.allclose(acc.delta[:4], [-0.1, 0.05, 0.09, 0.22]) and np.isclose(acc.delta[perf.ALL_MODELS], 0.065)
+          and acc.tiles_worse.tolist() == [0, 5, 5, 5, 5], "each group's per-tile Delta and its tiles worse on Zone A")
+    lo, hi = shift.t_interval(np.array([0.1, 0.1, 0.1, 0.1, 0.05]))
+    check(np.isclose(acc.ci_lo["Third 25%"], lo) and np.isclose(acc.ci_hi["Third 25%"], hi),
+          "the Delta's 95% t-interval over the tiles")
+    check(acc.models_worse.tolist() == [0.0, 1.0, 1.0, 1.0, 0.75], "the share of each group's models worse on Zone A")
+    adj = shift.holm(acc.wilcoxon_p[:4].to_dict())
+    check(np.allclose(acc.holm_p_quarters[:4], [adj[g] for g in perf.QUARTERS])
+          and np.isnan(acc.holm_p_quarters[perf.ALL_MODELS]), "Holm over the four quarters; none for all models")
+    check(t[t.metric == "auc"].n_tiles.iloc[0] == 5 and t[t.metric == "f1"].n_tiles.iloc[0] == 5,
+          "AUROC and F1 on every tile (both classes in both sets)")
+    summary = synthetic_shift(z, tile_id)
+    check(perf.check_strength(t, summary) <= 1e-12, "the All models rows equal shift.py's summary, all three metrics")
+    bad = json.loads(json.dumps(summary))
+    bad["metrics"]["auc"]["n_tiles"] = 4
+    try:
+        perf.check_strength(t, bad)
+        check(False, "a tile count that disagrees with shift/summary.json stops the run")
+    except SystemExit:
+        check(True, "a tile count that disagrees with shift/summary.json stops the run")
+
+
+def check_stored():
+    print("6. the stored 2026-11-17 run")
+    run = Path("results/2026-11-17")
+    if not ((run / "zoo" / f"{perf.TAG}.npz").exists() and perf.DATASET.exists()):
+        print(f"  skip  {run} is not on this machine")
+        return
+    z = dict(np.load(run / "zoo" / f"{perf.TAG}.npz", allow_pickle=True))
+    ds = pd.read_parquet(perf.DATASET, columns=["point_id", "tile_50km"]).astype({"point_id": str}).set_index("point_id")
+    t = perf.by_strength(shift.tile_values(z, ds.loc[np.asarray(z["point_id_id"]).astype(str), "tile_50km"]))
+    gap = perf.check_strength(t, json.loads((run / "shift" / "summary.json").read_text()))
+    check(gap <= 1e-12, f"the All models rows equal shift/summary.json (largest difference {gap:.1e})")
+    d = t.pivot(index="group", columns="metric", values="delta").loc[list(perf.QUARTERS), ["acc", "auc", "f1"]]
+    paper = [[-0.020, 0.028, 0.050], [0.008, 0.002, 0.049], [0.024, 0.031, 0.065], [0.058, 0.057, 0.108]]
+    check(np.array_equal(d.to_numpy().round(3), paper) and t.n_models.tolist()[:4] == [73, 73, 72, 72],
+          "the quarters (73, 73, 72, 72 models) and their per-tile Delta as Table tab:perf prints them")
+
+
 def main() -> int:
     check_rates()
     table = check_label_shift()
     check_latex(table)
     check_share_and_runtime()
+    check_strength()
+    check_stored()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

@@ -14,7 +14,8 @@ Run from the repo root: .venv/bin/python test_entry_points.py
 4. export_components.py --method GTV+smoothing on that run: the folder and its zip, the GeoPackage layers and the CSVs
    with the documented columns, counts that agree with the run's Table 3.
 5. The analysis modules on that run: trial_tests (the purity tests across trials), perf (recall and specificity
-   shift, class shares, runtimes) and region_tests (regions against random same-size regions) write their tables.
+   shift, class shares, runtimes, the shift by model strength) and region_tests (regions against random same-size
+   regions) write their tables; make_paper.py then adds Table tab:perf.
 """
 from __future__ import annotations
 
@@ -199,6 +200,14 @@ def check_analyses(tmp: Path, run: Path):
           and all((run / "perf" / f).exists() for f in ("label_shift.csv", "tab_label_shift.tex", "subset_class_share.csv",
                                                         "runtime.csv")),
           "perf: recall and specificity (accuracy equals the shift stage's), six class shares, runtimes")
+    bs = out["by_strength"]
+    check(out["strength_check"] <= 1e-12 and len(bs) == 15 and (run / "perf" / "by_model_strength.csv").exists(),
+          "perf: by model strength, 3 metrics x (4 quarters + all models); all models equal the shift stage's")
+    import make_paper
+    code, _ = quiet(make_paper.main, ["--run", str(run), "--only", "tables", "--paper", str(tmp / "no_paper.tex")])
+    tab = (run / "paper" / "tables" / "tab_perf.tex")
+    check(code == 0 and tab.exists() and tab.read_text().splitlines()[4].startswith("Weakest & ")
+          and len(tab.read_text().splitlines()) == 12, "make_paper.py writes Table tab:perf once perf has run")
     # The synthetic regions (three 40-point cells each) are larger than any connected piece of the synthetic pools,
     # so the full run stops; the draws are checked on the first 15 points' worth of each region instead.
     try:

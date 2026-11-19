@@ -10,6 +10,9 @@
 4. The mu sweep table and the choice of mu: the manifest's rule applied to the run's own sweep, and whether it picks
    the run's mu.
 5. budget_numbers on a hand-made budget grid.
+6. Table tab:perf and its paragraph from a hand-made by_model_strength table (perf.py's columns): the rows in the
+   paper's format, the numbers and phrases, the self-check against Table tab:shift; a commented-out table or
+   sentence of the paper is not in the paper (strip_comments keeps an escaped \\%).
 """
 from __future__ import annotations
 
@@ -166,11 +169,73 @@ def check_budgets():
     check(np.isclose(bn["gtv_vs_lap_sm"][0], 0.05), "GTV + smoothing inverts 0.05 less than the Laplacian + smoothing")
 
 
+def strength_table() -> pd.DataFrame:
+    """A by_model_strength table: per metric, quarters (Weakest ... Strongest) and all models."""
+    deltas = dict(acc=[-0.0199, 0.0077, 0.0237, 0.0579, 0.0172], auc=[0.0282, 0.0017, 0.0307, 0.0566, 0.0292],
+                  f1=[0.0496, 0.0487, 0.0646, 0.1082, 0.0676])
+    holm = dict(acc=[0.75, 0.54, 0.21, 0.022], auc=[0.009, 0.24, 0.073, 0.010], f1=[0.064, 0.064, 0.029, 0.003])
+    worse = dict(acc=[0.397, 0.74, 0.86, 1.0, 0.75], auc=[0.79, 0.38, 0.94, 1.0, 0.78], f1=[0.89, 0.99, 1.0, 1.0, 0.97])
+    rows = []
+    for m in ("acc", "auc", "f1"):
+        for k, g in enumerate(pn.QUARTER_LABELS):
+            rows.append(dict(metric=m, group=g, n_models=[73, 73, 72, 72, 290][k], n_tiles=25 if m == "auc" else 27,
+                             id_acc_pooled=0.7, id=[0.659, 0.770, 0.794, 0.825, 0.762][k],
+                             ood=[0.679, 0.762, 0.770, 0.767, 0.744][k], delta=deltas[m][k], ci_lo=-0.05, ci_hi=0.1,
+                             tiles_worse=15, wilcoxon_p=0.01, models_worse=worse[m][k],
+                             holm_p_quarters=holm[m][k] if k < 4 else np.nan))
+    return pd.DataFrame(rows)
+
+
+def check_perf():
+    print("6. Table tab:perf and its paragraph")
+    R = dict(perf_strength=strength_table())
+    t = pn.table_perf(R)
+    lines = t["tex"].splitlines()
+    check(lines[2] == r"\textbf{Quartile} & \textbf{Accuracy} $\boldsymbol{\Delta}$ & \textbf{AUROC} "
+                      r"$\boldsymbol{\Delta}$ & \textbf{F1} $\boldsymbol{\Delta}$ \\"
+          and lines[4] == r"Weakest & $-$0.020 & 0.028 & 0.050 \\" and lines[7] == r"Strongest & 0.058 & 0.057 & 0.108 \\"
+          and lines[8] == r"\midrule" and lines[9] == r"All models & 0.017 & 0.029 & 0.068 \\",
+          "the rows in the paper's format, all models after a rule")
+    items = {i["label"]: i for i in pn.perf_items(R["perf_strength"], lambda label, value, phrase=None, raw=None:
+                                                  dict(label=label, value=value, phrase=phrase))}
+    phrases = [i["phrase"] for i in items.values() if i["phrase"]]
+    check("only 40\\% of its models are less accurate there" in phrases
+          and "it does lose 0.028 AUROC and 0.050 F1" in phrases
+          and "The strongest quartile loses 0.058 accuracy, 0.057 AUROC, and 0.108 F1" in phrases
+          and "all 72 of its models do worse on Zone A in every metric" in phrases
+          and "Holm's correction over the four quartiles, $p\\leq0.022$" in phrases
+          and "ID accuracy rises from 0.770 in the second quartile to 0.825 in the strongest" in phrases,
+          "the paragraph's phrases")
+    sig = [i for k, i in items.items() if k.startswith("quartiles significant")][0]
+    check(sig["value"] == "Strongest", f"significant in all three metrics after Holm: {sig['value']}")
+    shift = dict(metrics={m: dict(tile_id=0.762, tile_ood=0.744, tile_delta=d, wilcoxon_p=0.01, n_tiles=n)
+                          for m, d, n in (("acc", 0.0172, 27), ("auc", 0.0292, 25), ("f1", 0.0676, 27))},
+                 palm_beach=dict(tile="30_10", county_fips="12099"))
+    chk = dict((name, ok) for name, ok, _ in pn.checks(dict(R, shift=shift)) if name.startswith("perf"))
+    check(len(chk) == 2 and all(chk.values()), "self-checks: all models = Table tab:shift; the quartiles hold every model")
+    shift["metrics"]["f1"]["tile_delta"] = 0.07
+    chk = dict((name, ok) for name, ok, _ in pn.checks(dict(R, shift=shift)) if name.startswith("perf"))
+    check(not chk["perf: the All models rows of Table tab:perf equal Table tab:shift (per tile)"],
+          "a different Table tab:shift fails the self-check")
+    body = "\n".join(f"% {x}" for x in t["tex"].splitlines())
+    tex = ("\\begin{table}\n% \\begin{tabular}{l}\n% x\n% \\end{tabular}\n\\end{table}\n"
+           "\\begin{table}[t]\n" + body + "\n% \\label{tab:perf}\n\\end{table}\n"
+           "% The strongest quartile loses 0.058 accuracy, 0.057 AUROC, and 0.108 F1.\n"
+           "Kept: only 40\\% of its models are less accurate there % a comment\n")
+    res = {w: st for w, st, _ in pn.paper_check([t], [("perf", list(items.values()))], tex)}
+    check(res.get("tab:perf") == "NOT IN PAPER", "a commented-out table is not in the paper")
+    check(res.get("perf: strongest quartile: accuracy, AUROC, F1 Delta") == "FAIL"
+          and res.get("perf: weakest quartile: accuracy Delta; share of its models less accurate on Zone A") == "PASS",
+          "a commented-out sentence fails; text before a comment, with an escaped \\%, passes")
+    check(pn.strip_comments("95\\% CI % note\n% gone\nkeep") == "95\\% CI \n\nkeep", "strip_comments")
+
+
 def main() -> int:
     check_formats()
     check_tables()
     check_mu()
     check_budgets()
+    check_perf()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1
