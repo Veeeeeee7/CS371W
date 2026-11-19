@@ -17,7 +17,7 @@ EPSG:5070 and EPSG:3086 are projections in metres.
 | `search.py` | the subset search (Algorithm alg:spatial): OODSelect as its authors released it (probit Pearson loss, squared budget penalty, Adam with a cosine learning rate, 100 Optuna TPE trials, patience 500), plus the Laplacian or GTV loss mu R(s) / (S k); one process per search | stage search |
 | `graph.py` | the symmetric 10-NN graph in EPSG:3086, its Laplacian, purity, components (ids by size) | search, smooth, regions, figures |
 | `subsets.py` | a subset evaluated: corr_te with its Fisher interval, validation correlation, components, purity, tiles; the post-hoc smoothing (I + D)^-1 (I + A) s (Equation eq:smooth), computed on the complement sigmoid(-theta) | stage smooth, export |
-| `regions.py` | the components of a subset and their names (the county holding most points; west/east when two share one) | stage regions, export |
+| `regions.py` | the components of a subset and their names (the county holding most points; north/south or west/east, along the axis on which their centres are farther apart, when two share one) | stage regions, export |
 | `region_match.py` | the Region Analysis: caliper matching (95th percentile of the Zone AE nearest-match distance, same land cover, up to 5 matches, outside the region's tiles) and eta; rows for each region, all regions, Other Zone A and the Zone AE baseline | stage match, export |
 | `variogram_ranges.py` | the effective range of each feature's semivariogram (the Split paragraph's 27 km median) | stage data |
 | `fig_feature_boxes.py` | Figure 1 (the features by set) | stage data, make_paper |

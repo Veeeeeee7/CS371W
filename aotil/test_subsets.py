@@ -11,7 +11,9 @@
    by selected ones comes in; ties go to the lower index; computing on the complement avoids weights that round
    to 1.0 tying.
 5. probit_r equals the search's torch loss; the Fisher interval; evaluate's fields.
-6. Region names: the county holding most of the points; (west)/(east) by mean longitude when two share a county.
+6. Region names: the county holding most of the points; when regions share a county, (north)/(south) or
+   (west)/(east) along the axis on which their centres are farther apart in km (a tie stays west/east), and
+   "(k from north)" / "(k from west)" for three or more; the two Orange regions of the 2026-11-17 run.
 """
 from __future__ import annotations
 
@@ -179,7 +181,34 @@ def check_names():
     A = graph.build_adjacency(lon, lat, k=5)
     out = regions.regions(np.ones(len(df), bool), A, df, {"12095": "Orange", "12065": "Liberty", "12117": "Seminole"})
     names = out["components"].set_index("n_points").name.to_dict()
-    check(names == {30: "Orange (west)", 25: "Orange (east)", 22: "Liberty"}, f"names {names}")
+    check(names == {30: "Orange (west)", 25: "Orange (east)", 22: "Liberty"}, f"east-west apart: names {names}")
+
+    # the same three regions, Orange's two moved 0.2 degrees apart north-south (22 km) and 0.03 east-west (3 km)
+    df2 = df.copy()
+    df2.loc[:29, "lon"], df2.loc[:29, "lat"] = -81.03 + np.arange(30) * 1e-4, 28.56
+    df2.loc[30:54, "lon"], df2.loc[30:54, "lat"] = -81.06 + np.arange(25) * 1e-4, 28.36
+    A2 = graph.build_adjacency(df2.lon.to_numpy(), df2.lat.to_numpy(), k=5)
+    out2 = regions.regions(np.ones(len(df2), bool), A2, df2,
+                           {"12095": "Orange", "12065": "Liberty", "12117": "Seminole"})
+    names2 = out2["components"].set_index("n_points").name.to_dict()
+    check(names2 == {30: "Orange (north)", 25: "Orange (south)", 22: "Liberty"}, f"north-south apart: names {names2}")
+    check(out2["points"].groupby("component_name").size().to_dict()
+          == {"Orange (north)": 30, "Orange (south)": 25, "Liberty": 22}, "the points carry their region's new name")
+
+    sfx = regions.same_county_suffixes
+    check(sfx([-81.0, -81.0, -81.0], [28.2, 28.6, 28.4]) == {1: "1 from north", 2: "2 from north", 0: "3 from north"},
+          "three along north-south: numbered from the north")
+    check(sfx([-80.0, -81.0, -80.5], [28.5, 28.5, 28.5]) == {1: "1 from west", 2: "2 from west", 0: "3 from west"},
+          "three along east-west: numbered from the west")
+    lat0 = 28.5
+    d = 0.1 / np.cos(np.radians(lat0))           # 0.1 degrees of latitude, as degrees of longitude at lat0
+    ew, ns = regions.spread_km([-81.0, -81.0 + d], [lat0 - 0.05, lat0 + 0.05])
+    check(abs(ew - ns) < 1e-9 and sfx([-81.0, -81.0 + d], [lat0 - 0.05, lat0 + 0.05]) == {0: "west", 1: "east"},
+          "equal spread in km: the tie stays west/east")
+    ew, ns = regions.spread_km([-81.031120, -81.065282], [28.557113, 28.367362])
+    check(round(ew, 1) == 3.3 and round(ns, 1) == 21.1
+          and sfx([-81.031120, -81.065282], [28.557113, 28.367362]) == {0: "north", 1: "south"},
+          f"the 2026-11-17 run's Orange regions: {ew:.1f} km east-west, {ns:.1f} km north-south -> north / south")
 
 
 def main() -> int:

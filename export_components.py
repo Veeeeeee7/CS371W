@@ -56,8 +56,8 @@ POINT_COLS = BASE_COLS + ["n_matches", "match_label_disagreement"]
 DICTIONARY = [
     ("component_id", "Region number: 0 is the largest region, ties to the region holding the lowest point index. "
                      "In selected_not_in_component: -1."),
-    ("component_name", "The county holding most of the region's points; (west)/(east) by mean longitude when two "
-                       "regions share a county."),
+    ("component_name", "The county holding most of the region's points. When two regions share a county, (north)/(south) "
+                       "or (west)/(east), along the direction in which their centres are farther apart on the ground."),
     ("point_id", "The point's id in the project's dataset (data/processed_v4/dataset_FL.parquet)."),
     ("lon, lat", "Longitude and latitude in degrees, NAD83 (EPSG:4269), as in the dataset."),
     ("x_5070, y_5070", "The same point in metres, CONUS Albers Equal Area (EPSG:5070), the dataset's geometry."),
