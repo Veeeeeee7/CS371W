@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for the three entry points on a small synthetic dataset (aotil/synthetic.py; about a minute).
+"""Checks for the entry points on a small synthetic dataset (aotil/synthetic.py; about a minute).
 Run from the repo root: .venv/bin/python test_entry_points.py
 
 1. --help of each script exits 0 and shows its examples; run_experiments.py --dry-run lists the 55 searches.
@@ -16,6 +16,10 @@ Run from the repo root: .venv/bin/python test_entry_points.py
 5. The analysis modules on that run: trial_tests (the purity tests across trials), perf (recall and specificity
    shift, class shares, runtimes, the shift by model strength) and region_tests (regions against random same-size
    regions) write their tables; make_paper.py then adds Tables tab:perf and tab:trialtests.
+6. make_poster_figures.py on that run: the maps PDF; the two CSVs against the run's own numbers (the ID and OOD
+   accuracy of the search's test models as the shift stage computes them, the OOD accuracy on the subset of GTV +
+   smoothing, the trend lines fitted in probit space); GTV + smoothing in as many regions as regions/components.csv;
+   the label anchors (hand-placed for the 2026-11-17 regions, else one column east of the state, within its edges).
 """
 from __future__ import annotations
 
@@ -62,7 +66,7 @@ def quiet(fn, *args):
 
 def check_help():
     print("1. --help and --dry-run")
-    for script in ("run_experiments.py", "make_paper.py", "export_components.py"):
+    for script in ("run_experiments.py", "make_paper.py", "export_components.py", "make_poster_figures.py"):
         got = subprocess.run([PY, script, "--help"], cwd=ROOT, capture_output=True, text=True)
         check(got.returncode == 0 and "Examples" in got.stdout, f"{script} --help")
     with tempfile.TemporaryDirectory() as tmp:
@@ -231,6 +235,54 @@ def check_analyses(tmp: Path, run: Path):
           f"a region larger than every piece of a pool stops the run")
 
 
+def check_poster(tmp: Path, run: Path):
+    print("6. make_poster_figures.py")
+    import make_poster_figures as mpf
+    from scipy.stats import norm
+    from search import correctness, model_split, unit_name
+    out = tmp / "poster"
+    code, text = quiet(mpf.main, ["--run", str(run), "--out", str(out), "--counties",
+                                  str(tmp / "data" / "counties.parquet")])
+    # The CSVs against the run's own numbers: each test model's accuracy as the shift stage computes it (apart from
+    # the script, in shift.tile_values) and its OOD accuracy on the subset of GTV + smoothing at the run's mu.
+    z = np.load(run / "zoo" / "FL_band_AE_s0.npz", allow_pickle=True)
+    te = model_split(len(z["S_id"]))[2]
+    per_model = pd.read_csv(run / "shift" / "per_model.csv").set_index("idx")
+    mu = json.loads((run / "manifest.json").read_text())["settings"]["mu"]
+    m = np.load(run / "smooth" / "masks.npz")
+    key = unit_name("gtv", mu["gtv"] if isinstance(mu, dict) else mu, 500) + "+smoothing"
+    ours = np.unpackbits(m[key])[: int(m["d"])].astype(bool)
+    want = pd.DataFrame(dict(id=per_model.loc[te, "acc_id"].to_numpy(), all=per_model.loc[te, "acc_ood"].to_numpy(),
+                             ours=correctness(z["S_ood"], z["y_ood"])[0][te][:, ours].astype(float).mean(1)))
+
+    def pr(v):
+        return norm.ppf(np.clip(v, 1e-6, 1 - 1e-6))
+    grid = np.linspace(want["id"].min() - 0.005, want["id"].max() + 0.005, 40)
+    trend = {c: norm.cdf(np.polyval(np.polyfit(pr(want["id"]), pr(want[c]), 1), pr(grid))) for c in ("all", "ours")}
+    aotl, fit = pd.read_csv(out / "poster_aotl.csv"), pd.read_csv(out / "poster_aotl_fit.csv")
+    n = len(pd.read_csv(run / "regions" / "components.csv"))
+    count = f"in {n} region{'' if n == 1 else 's'}"
+    check(code == 0 and (out / "poster_maps.pdf").read_bytes()[:4] == b"%PDF"
+          and list(aotl.columns) == ["id", "all", "ours"] and len(aotl) == len(want)
+          and np.allclose(aotl.to_numpy(), want.to_numpy(), atol=1e-4)
+          and list(fit.columns) == ["x", "all", "ours"] and len(fit) == len(grid)
+          and np.allclose(fit.x, grid, atol=1e-4) and all(np.allclose(fit[c], trend[c], atol=1e-4) for c in trend)
+          and any(line.startswith("gtv_") and line.endswith(count) for line in text.splitlines()),
+          f"the maps PDF; the {len(aotl)} test models' ID and OOD accuracy (all Zone A test points, the subset of "
+          f"GTV + smoothing) as the shift stage computes them; the probit-space trend lines; GTV + smoothing {count}, "
+          f"as in regions/")
+    east, bottom, top = 1_600_000, 250_000, 960_000
+    known = mpf.label_spots(list(mpf.SPOTS), [0] * len(mpf.SPOTS), east, bottom, top)
+    mixed = mpf.label_spots(["Palm Beach", "X"], [440_000, 450_000], east, bottom, top)
+    many = mpf.label_spots([f"R{i}" for i in range(12)], np.linspace(900_000, 300_000, 12), east, bottom, top)
+    ys = sorted((y for _, y in many.values()), reverse=True)
+    check(known == mpf.SPOTS and mixed == {"X": (1_640_000, 450_000), "Palm Beach": (1_640_000, 340_000)}
+          and all(x == 1_640_000 for x, _ in many.values()) and bottom - 1e-6 <= min(ys) and max(ys) <= top + 1e-6
+          and min(a - b for a, b in zip(ys, ys[1:])) >= (top - bottom) / 11 - 1e-6,
+          "labels: the 2026-11-17 regions at their hand-placed anchors; any other set in one column east of the "
+          "state, 110 km apart or closer so that 12 fit between its edges")
+
+
 def main() -> int:
     check_help()
     with tempfile.TemporaryDirectory() as tmp:
@@ -239,6 +291,7 @@ def main() -> int:
         check_make_paper(tmp, run)
         check_export(tmp, run)
         check_analyses(tmp, run)
+        check_poster(tmp, run)
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

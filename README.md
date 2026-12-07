@@ -7,13 +7,14 @@ subsets form are matched to held-out Zone AE points to separate covariate shift 
 
 Everything runs from the repo root in `.venv` (Python 3.12, torch, optuna, xgboost, scikit-learn, geopandas, pyproj).
 
-## The three commands
+## The commands
 
 | Command | What it does | Time (Apple M4 Pro) |
 |---|---|---|
 | `.venv/bin/python run_experiments.py --stage all` | every computation, into `results/<today>/` | 1 h 02 min with `--jobs 10` (2026-11-17) |
 | `.venv/bin/python make_paper.py` | tables, numbers and figures from the latest complete run | about 15 s |
 | `.venv/bin/python export_components.py --method "GTV+smoothing"` | the regions as a GeoPackage + CSVs + README, zipped | a few seconds |
+| `.venv/bin/python make_poster_figures.py` | the poster's map and accuracy-on-the-line data, from `results/2026-11-17` | about 2 s |
 
 Each has `--help` with examples.
 
@@ -78,10 +79,19 @@ numbers of the Analysis and the appendix:
 .venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8   # <run>/region_tests/: regions vs. random regions (Table tab:regiontests)
 ```
 
+### 5. `make_poster_figures.py`: the poster's figures
+
+Draws the poster's map of OODSelect against GTV + smoothing at S = 500 (`poster_maps.pdf`, the regions named) and
+writes its accuracy-on-the-line data: the ID and OOD accuracy of the 58 test models, on all Zone A test points and on
+the subset of GTV + smoothing (`poster_aotl.csv`), with each series' trend line fitted in probit space
+(`poster_aotl_fit.csv`). It reads `results/2026-11-17`, the run the poster reports (`--run` for another), and the
+county outlines of the data build (`pull_gis_lines.py --state FL`). It checks every input before it writes anything,
+into `CS371_Cho_Li/figures/` (`--out` elsewhere).
+
 ## Layout
 
-- `aotil/`: the library the three scripts import (`aotil/README.md` lists the modules).
-- Data build (run once, needs Earth Engine and network access; not part of the three commands): `fetch_nfhl.sh`,
+- `aotil/`: the library the entry points import (`aotil/README.md` lists the modules).
+- Data build (run once, needs Earth Engine and network access; not part of these commands): `fetch_nfhl.sh`,
   `subset_nfhl.py`, `pull_gis_lines.py`, `pull_land_mask.py`, `sample_points.py`, `fetch_nhdplus_fl.sh`,
   `prep_nhdplus_units.py`, `pull_hydro.py`, `pull_soil_points.py` (with `pull_ssurgo.py`'s Soil Data Access helpers)
   and `pull_gee.py` produce the points and the nine features of `data/processed_v4/dataset_FL.parquet`
