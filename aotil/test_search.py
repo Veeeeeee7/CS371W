@@ -7,9 +7,9 @@
 3. pearson_r_loss against numpy's Pearson r of the clipped probits (population moments, eps-regularized).
 4. The squared budget term (S - total)^2.
 5. train_one is deterministic: the same seed gives the same theta, another seed another theta; mu = 0 ignores L.
-6. run_unit on a synthetic cell (3 trials, 300 steps): writes theta.npy, trials.csv and result.json; a second
-   run gives the same theta bit for bit; the result's r_test is the top-S subset's; OODSelect refuses mu > 0 and the
-   losses refuse mu = 0; unit names.
+6. run_unit on a synthetic cell (3 trials, 300 steps): writes theta.npy, theta_trials.npy (every trial's theta),
+   trials.csv and result.json; a second run gives the same thetas bit for bit; the result's r_test is the top-S
+   subset's; OODSelect refuses mu > 0 and the losses refuse mu = 0; unit names.
 """
 from __future__ import annotations
 
@@ -125,11 +125,15 @@ def check_run_unit():
         out1, out2 = tmp / "a", tmp / "b"
         r1 = search.run_unit(cell, "FL_band_AE_s0", out1, 40, "gtv", 3.0, **kw)
         search.run_unit(cell, "FL_band_AE_s0", out2, 40, "gtv", 3.0, **kw)
-        files = all((out1 / f).exists() for f in ("theta.npy", "trials.csv", "result.json"))
+        files = all((out1 / f).exists() for f in ("theta.npy", "theta_trials.npy", "trials.csv", "result.json"))
         check(files and json.loads((out1 / "result.json").read_text())["unit"] == "gtv_mu3_S40",
-              "writes theta.npy, trials.csv and result.json")
+              "writes theta.npy, theta_trials.npy, trials.csv and result.json")
         t1, t2 = np.load(out1 / "theta.npy"), np.load(out2 / "theta.npy")
         check(np.array_equal(t1, t2), "a second run gives the same theta bit for bit")
+        every = np.load(out1 / "theta_trials.npy")
+        check(every.dtype == np.float32 and every.shape == (3, len(t1)) and np.array_equal(every[r1["best_trial"]], t1)
+              and np.array_equal(every, np.load(out2 / "theta_trials.npy")) and len({a.tobytes() for a in every}) == 3,
+              "theta_trials.npy: one float32 row per trial, the best trial's row is theta.npy, the same on a second run")
         _, Z, acc, _ = search.load_paper_cell(cell, "FL_band_AE_s0")
         _, _, test = search.model_split(len(acc))
         check(abs(search.hard_corr(Z[test], acc[test], t1, 40) - r1["r_test"]) < 1e-9 and r1["n_trials"] == 3,

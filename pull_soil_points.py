@@ -6,7 +6,7 @@ Woznicki et al. (2019, Table 2, p. 944) predict the floodplain from ten inputs; 
 county soil survey (SSURGO): the flooding frequency class (`fldfreq`) and the fluvial class
 (`fluvclass`). This script looks up, for every point of a point table (--dataset: point_id, lon,
 lat), the SSURGO map unit that contains it and codes the two predictors as the paper's Sources
-paragraph and docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D4 fix them:
+paragraph fixes them:
 
     soil_floodfreq  muaggatt.flodfreqdcd (flooding frequency, dominant condition) as an ordinal:
                     None 0, Very rare 1, Rare 2, Occasional 3, Frequent 4, Very frequent 5;

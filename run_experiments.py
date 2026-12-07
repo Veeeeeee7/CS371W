@@ -6,15 +6,17 @@ Stages (each resumable: a finished unit is skipped unless --force; each skippabl
            duplicate models, keep N = 290; score them on the ID (Zone AE) and OOD (Zone A) test points
   data     the data numbers of Data Construction and Figure 1: set sizes and flood shares, missing values, model
            inputs, tile counts (50 km and 110 km), variogram ranges, the median 10-NN distance, Figure 1's points
-  shift    Table 1: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach,
+  shift    Table tab:shift: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach,
            corr_te on all Zone A test points
-  search   the subset searches, one single-threaded process each, --jobs at a time: OODSelect, Laplacian (mu 3)
-           and GTV (mu 3) at the 13 budgets S = 10 ... 15,000 (39 searches), and the mu sweep at S = 500
-           (Laplacian and GTV at mu in {0.01, 0.03, 0.1, 0.3, 1, 10, 30, 100}; 16 more searches)
+  search   the subset searches, one single-threaded process each, --jobs at a time: OODSelect, the Laplacian and
+           GTV, each loss at its chosen mu (MU below: Laplacian 10, GTV 30), at the 13 budgets S = 10 ... 15,000
+           (39 searches), and the mu sweep at S = 500 (each loss at the other 8 values of mu in {0.01, 0.03, 0.1,
+           0.3, 1, 3, 10, 30, 100}; 16 more searches)
   smooth   every search's subset with and without smoothing (Equation eq:smooth): corr_te [95% CI], validation
            correlation, components, purity
-  regions  the components of GTV + smoothing at S = 500 (the analyzed method) and their county names
-  match    Table 3: caliper matching of each region, all regions, Other Zone A and the Zone AE baseline
+  regions  the components of GTV + smoothing at S = 500 and its chosen mu (the analyzed method) and their county
+           names
+  match    Table tab:regions: caliper matching of each region, all regions, Other Zone A and the Zone AE baseline
   all      every stage in the order zoo, data, shift, search, smooth, regions, match
 
 Writes (under --out, default results/<today>): zoo/, data/, shift/, search/<unit>/, smooth/, regions/, match/ and
@@ -26,7 +28,7 @@ Examples:
   .venv/bin/python run_experiments.py --dry-run                      # the plan and its estimated time
   caffeinate -i .venv/bin/python run_experiments.py --stage all      # everything into results/<today>
   .venv/bin/python run_experiments.py --stage all --out results/2026-11-12-pilot \\
-      --only oodselect_S500 laplacian_mu3_S500 gtv_mu3_S500           # the pilot: only the three S = 500 searches
+      --only oodselect_S500 laplacian_mu10_S500 gtv_mu30_S500         # the pilot: only the three S = 500 searches
   .venv/bin/python run_experiments.py --stage search smooth --jobs 6  # resume the searches, then smooth
   .venv/bin/python run_experiments.py --stage shift --force           # redo one stage
 """
@@ -66,15 +68,21 @@ DATA = Path("data/processed_v4")
 COUNTIES = Path("data/interim/gis/counties_FL.parquet")
 BUDGETS = (10, 20, 50, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 15000)
 MU_GRID = (0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100)
-MU = 3                        # mu of both losses in every main result
+# mu of each loss in every main result (the S = 500 searches, the budget grid, the regions and their matching). It is
+# chosen from the trade-off between inversion and coherence on the validation models, never from r_te: rule MU_RULE of
+# aotil/mu_select.py on the mu sweep at S = 500 of results/2026-11-12, written to MU_CHOICE. To change it, rerun
+# mu_select.py and copy its choice here; a run stops when MU and MU_CHOICE disagree.
+MU_RULE = "R1"
+MU_CHOICE = Path("results/2026-11-17/mu_select/choice.json")
+MU = {"laplacian": 10, "gtv": 30}
 REPORTED_S = 500
 KNN, C_MIN = 10, 20
 TRIALS, MAX_STEPS, PATIENCE, SEED = 100, 50_000, 500, 0
-ANALYZED = ("gtv", MU, REPORTED_S, True)     # GTV + smoothing at S = 500: the regions of Table 3
+ANALYZED = ("gtv", MU["gtv"], REPORTED_S, True)     # GTV + smoothing at S = 500: the regions of Table tab:regions
 STAGES = ("zoo", "data", "shift", "search", "smooth", "regions", "match")
 SEARCH_NAMES = {"oodselect": "OODSelect", "laplacian": "Laplacian", "gtv": "GTV"}
-# Seconds per search, measured on the 2026-11-07 run (Apple M4 Pro, 8 searches at a time), for --dry-run and
-# the progress line's estimate. The mu sweep uses the S = 500 time of its loss.
+# Seconds per search, measured on the 2026-11-07 run (Apple M4 Pro, 8 searches at a time, both losses at mu 3), for
+# --dry-run and the progress line's estimate. The mu sweep uses the S = 500 time of its loss.
 EST_SECS = {
     "oodselect": dict(zip(BUDGETS, (100, 158, 204, 262, 297, 271, 312, 284, 318, 1166, 1350, 356, 1989))),
     "laplacian": dict(zip(BUDGETS, (114, 183, 258, 273, 333, 611, 777, 963, 1379, 1330, 1798, 1432, 1753))),
@@ -186,13 +194,14 @@ class Run:
         self.counties = Path(a.counties)
         self.zoo_dir = self.out / "zoo"
         self.settings = dict(state=STATE, protocol=PROTOCOL, train_dom=TRAIN_DOM, cell_seed=CELL_SEED, tag=TAG,
-                             data=str(self.data_dir), budgets=list(BUDGETS), mu_grid=list(MU_GRID), mu=MU,
+                             data=str(self.data_dir), budgets=list(BUDGETS), mu_grid=list(MU_GRID), mu=dict(MU),
+                             mu_rule=MU_RULE, mu_choice=mu_choice(),
                              reported_S=REPORTED_S, knn=KNN, c=C_MIN, trials=a.trials, max_steps=a.max_steps,
                              patience=a.patience, search_seed=SEED, budget_penalty="squared",
                              lambda_range=[1e-6, 1e2], lr_range=[1e-2, 1e2], eta_min_range=[1e-3, 1.0],
                              tau_range=[10, 200], W_range=[10, 1000], model_split="60/20/20, random_state=42",
                              tile_split="50 km tiles, 70/30, seed 0", smoothing="(I + D)^-1 (I + A) s on graph A",
-                             analyzed="GTV + smoothing, mu 3, S 500")
+                             analyzed=f"GTV + smoothing, mu {MU['gtv']:g}, S {REPORTED_S}")
         self.path = self.out / "manifest.json"
         self.manifest = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.git = git_info()                  # the code of this invocation, read once at its start
@@ -232,17 +241,30 @@ class Run:
 
 
 # ------------------------------------------------------------------ the search plan
+def mu_choice() -> dict:
+    """What MU_CHOICE (mu_select.py's choice.json) says, for the manifest; a run stops when it disagrees with MU."""
+    if not MU_CHOICE.exists():
+        return dict(file=str(MU_CHOICE), found=False)
+    choice = json.loads(MU_CHOICE.read_text())
+    chosen = {k: float(v) for k, v in choice["mu"].items()}
+    if choice["rule"] != MU_RULE or chosen != {k: float(v) for k, v in MU.items()}:
+        raise SystemExit(f"{MU_CHOICE} chose mu {chosen} by rule {choice['rule']}, but run_experiments.py has MU = {MU} "
+                         f"and MU_RULE = {MU_RULE!r}: copy the choice into run_experiments.py (or rerun mu_select.py)")
+    return dict(file=str(MU_CHOICE), found=True, rule=choice["rule"], mu=chosen, source=choice.get("source"),
+                sha256=sha256(MU_CHOICE))
+
+
 def search_plan() -> list[dict]:
-    """The 55 searches: the budget grid (OODSelect, Laplacian mu 3, GTV mu 3 at 13 budgets), then the mu sweep at
-    S = 500 (Laplacian and GTV at every mu of MU_GRID but 3, which the grid has)."""
+    """The 55 searches: the budget grid (OODSelect, and each loss at its chosen mu, at 13 budgets), then the mu sweep
+    at S = 500 (each loss at every mu of MU_GRID but its chosen one, which the grid has)."""
     from search import unit_name
     units = []
-    for method, mu in (("oodselect", 0), ("laplacian", MU), ("gtv", MU)):
+    for method, mu in (("oodselect", 0), ("laplacian", MU["laplacian"]), ("gtv", MU["gtv"])):
         for S in BUDGETS:
             units.append(dict(method=method, mu=mu, S=S, group="budget grid"))
     for method in ("laplacian", "gtv"):
         for mu in MU_GRID:
-            if mu != MU:
+            if mu != MU[method]:
                 units.append(dict(method=method, mu=mu, S=REPORTED_S, group="mu sweep"))
     for u in units:
         u["name"] = unit_name(u["method"], u["mu"], u["S"])
@@ -256,7 +278,7 @@ def select_units(units: list[dict], only: list[str] | None) -> list[dict]:
     keep = [u for u in units if any(fnmatch.fnmatch(u["name"], p) for p in only)]
     if not keep:
         raise SystemExit(f"--only {' '.join(only)} matches no search; names look like oodselect_S500, "
-                         f"laplacian_mu3_S500, gtv_mu0.01_S500")
+                         f"laplacian_mu10_S500, gtv_mu0.01_S500")
     return keep
 
 
@@ -424,7 +446,7 @@ def stage_search(run: Run, a, units: list[dict]) -> None:
                 u = pending.pop(0)
                 unit_dir = run.out / "search" / u["name"]
                 if a.force and unit_dir.exists():
-                    for f in ("result.json", "theta.npy", "trials.csv"):
+                    for f in ("result.json", "theta.npy", "theta_trials.npy", "trials.csv"):
                         (unit_dir / f).unlink(missing_ok=True)
                 cmd = [sys.executable, "-u", str(ROOT / "aotil" / "search.py"), "--cell-dir", str(run.zoo_dir),
                        "--tag", TAG, "--out", str(unit_dir), "--S", str(u["S"]), "--method", u["method"],
@@ -593,7 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--jobs", type=int, default=default_jobs(),
                     help="searches at a time, one single-threaded process each (default: performance cores - 2)")
     ap.add_argument("--only", nargs="+", metavar="PATTERN",
-                    help="only the searches whose names match (shell patterns, e.g. '*_S500' or gtv_mu3_S500)")
+                    help="only the searches whose names match (shell patterns, e.g. '*_S500' or gtv_mu30_S500)")
     ap.add_argument("--dry-run", action="store_true", help="print what would run and its estimated time")
     ap.add_argument("--force", action="store_true", help="redo finished units of the selected stages")
     ap.add_argument("--data", default=str(DATA), help=f"dataset folder (default {DATA})")

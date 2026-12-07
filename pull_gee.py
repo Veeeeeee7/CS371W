@@ -10,7 +10,7 @@ Each 2,000-point chunk is sampled with one request per source resolution, each o
 native grid, and written as its own shard; finished shards are skipped, so a rerun resumes.
 --merge joins the shards to the points and adds the 50 km cross-validation tile (derive()).
 
-Terrain variability (elev_sd_r300, docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D3) is the standard
+Terrain variability (elev_sd_r300) is the standard
 deviation of the 3DEP 10 m elevations within a circle of radius 300 m centred on the point: each
 point is buffered by 300 m and the DEM pixels inside are reduced on the DEM's native grid
 (terrain_variability_group).
@@ -98,7 +98,7 @@ def terrain_group() -> dict:
 
 def terrain_variability_group(dem=None, proj=None, radius_m: float = SD_RADIUS_M) -> dict:
     """Terrain variability: the standard deviation of the DEM's elevations within radius_m of the
-    point (D3). sample_group buffers each point into a circle of radius_m (to BUFFER_ERROR_M) and
+    point. sample_group buffers each point into a circle of radius_m (to BUFFER_ERROR_M) and
     reduces the pixels inside with stdDev on the DEM's own grid (proj), each pixel weighted by the
     share of it inside the circle, as Earth Engine's reduceRegions does by default. dem and proj
     default to dem_3dep(); a test passes a synthetic image instead."""

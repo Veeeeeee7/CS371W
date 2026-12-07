@@ -7,9 +7,9 @@ polygons behind them. Negatives are `band` (500-5,000 m from every SFHA, inside 
 `shadedX` (inside Zone X 0.2%-chance polygons). Columns named `meta_*` record how the map was made
 and are never features; every downstream split is made on `block_id`.
 
-Each group (zone and label, docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D1) draws exactly
+Each group (zone and label) draws exactly
 --candidates candidates that pass every requirement of its group: positives uniform by area over
-the zone's polygons (no polygon cap, D2), band negatives inside the band and its masks. The
+the zone's polygons (no polygon cap), band negatives inside the band and its masks. The
 candidates are thinned to --min-sep-m within each group, then once over the whole state, and every
 survivor is kept: the groups end a few hundred points apart, not at a round number.
 
@@ -413,7 +413,7 @@ def polygon_quota(weights, n: int, cap: int | None, rng: np.random.Generator) ->
 
     Drawing polygons by area and placing one uniform point in each is a uniform draw over their
     union; a fixed count per polygon would over-represent small polygons. Positives use no cap,
-    so they stay uniform by area (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md D2). The band's
+    so they stay uniform by area. The band's
     rings keep one (sample_band_negatives); draws it cuts off are redrawn once among the polygons
     below it. Needs no geometry, so it runs over a whole zone's index before any geometry is read.
     """
@@ -1249,7 +1249,7 @@ def audit_points(state: str, path: Path, cfg: dict) -> None:
 
 
 def group_problems(counts: pd.Series, settings: dict, groups: dict | None) -> list[str]:
-    """How a build's groups break the candidate design (D1): every group of the stored counts
+    """How a build's groups break the candidate design: every group of the stored counts
     drew exactly settings["candidates"] candidates, kept no more than its own thinning left and
     that no more than its candidates, and the file holds exactly the stored kept counts and no
     other group. counts are the file's rows per (domain, label, protocol)."""

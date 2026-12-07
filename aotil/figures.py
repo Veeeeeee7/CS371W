@@ -4,12 +4,11 @@
   fig_maps     Figure fig:maps: the selected points at S = 500, (a) OODSelect and (b) GTV + smoothing, over the
                Zone A test points and the 50 km test tiles, in EPSG:5070 (CONUS Albers, metres). Violet #6250d6 =
                selected and in a component (>= c = 20 points), red #e34948 = selected, not in one.
-  fig_budgets  Figure fig:budgets: corr_te (top) and purity (bottom) of OODSelect, the Laplacian (mu 3) and GTV
-               (mu 3) against the budget S; left each search alone, right followed by smoothing. Dotted line S = 500.
-  fig_mu       Figure fig:mu: corr_te (top) and purity (bottom) of the Laplacian and GTV at S = 500 against mu (log
-               axis), OODSelect (mu = 0) as a dashed reference line, dotted line at mu = 3.
-Adapted from results/2026-11-11/paper_figures/fig_maps.py and fig_budgets.py (same fonts, colours and sizes);
-fig_mu follows fig_budgets' style. Colours: the dataviz categorical slots 1-3 for the searches, in fixed order.
+  fig_budgets  Figure fig:budgets: corr_te (top) and purity (bottom) of OODSelect, the Laplacian and GTV (each loss
+               at the run's chosen mu) against the budget S; left each search alone, right followed by smoothing.
+               Dotted line S = 500.
+The figure mu is chosen from (rule R1's score against mu) is fig_tradeoff.py, in the same style. Colours: the dataviz categorical
+slots 1-3 for the searches, in fixed order.
 PDFs are written without a creation date, so the same data gives the same bytes.
 """
 from __future__ import annotations
@@ -28,10 +27,9 @@ INK, INK2, GRID, MUTED = "#0b0b0b", "#52514e", "#e4e3df", "#8a8984"
 SERIES = [("OODSelect", "#2a78d6", "o"), ("Laplacian", "#eb6834", "s"), ("GTV", "#1baf7a", "^")]
 IN_COMP, OUT_COMP = "#6250d6", "#e34948"   # violet, red
 REPORTED_S = 500
-REPORTED_MU = 3
 PDF_META = {"CreationDate": None}
 
-SMALL = {  # fig_budgets / fig_mu
+SMALL = {  # fig_budgets / fig_tradeoff
     "font.family": "STIXGeneral", "mathtext.fontset": "stix", "font.size": 7,
     "axes.labelsize": 7, "xtick.labelsize": 6.5, "ytick.labelsize": 6.5, "legend.fontsize": 6.5,
     "axes.titlesize": 7, "axes.edgecolor": INK2, "axes.linewidth": 0.5, "xtick.color": INK2, "ytick.color": INK2,
@@ -160,44 +158,3 @@ def fig_budgets(d: pd.DataFrame, out: Path, preview: Path | None = None) -> None
                    bbox_to_anchor=(0.56, 1.0))
         _save(fig, out, preview)
 
-
-# ------------------------------------------------------------------ mu
-def fig_mu(d: pd.DataFrame, reference: dict, out: Path, preview: Path | None = None) -> None:
-    """d: the plain (unsmoothed) Laplacian and GTV searches at S = 500 (search, mu, r_te, purity); reference:
-    OODSelect's r_te and purity at S = 500 (mu = 0), drawn as a dashed line."""
-    with plt.rc_context(SMALL):
-        fig, (ax_r, ax_p) = plt.subplots(2, 1, figsize=(3.03, 2.6), sharex=True,
-                                         gridspec_kw=dict(hspace=0.12, left=0.15, right=0.98, top=0.88,
-                                                          bottom=0.13))
-        name0, color0, _ = SERIES[0]
-        for ax, col in [(ax_r, "r_te"), (ax_p, "purity")]:
-            ax.axhline(reference[col], color=color0, lw=0.9, ls="--", zorder=2, label=f"{name0} ($\\mu=0$)")
-            for name, color, marker in SERIES[1:]:
-                s = d[d.search == name].sort_values("mu")
-                ax.plot(s.mu, s[col], color=color, lw=1.1, marker=marker, ms=2.6, mew=0, label=name, zorder=3)
-            ax.axvline(REPORTED_MU, color=MUTED, lw=0.6, ls=":", zorder=1)
-            ax.yaxis.grid(True, color=GRID, lw=0.5)
-            ax.set_axisbelow(True)
-            for side in ("top", "right"):
-                ax.spines[side].set_visible(False)
-        # corr_te axis fitted to the values (all negative here), ticks every 0.1, the zero line only when in range.
-        vals = np.r_[d.r_te.to_numpy(float), reference["r_te"]]
-        lo, hi = np.floor(vals.min() * 10) / 10, np.ceil(vals.max() * 10) / 10
-        ax_r.set_ylim(lo - 0.02, hi + 0.02)
-        ax_r.set_yticks(np.round(np.arange(lo, hi + 1e-9, 0.1), 1))
-        if lo < 0 < hi:
-            ax_r.axhline(0, color=INK2, lw=0.5, zorder=1)
-        ax_r.set_ylabel(r"corr$_\mathrm{te}$")
-        ax_p.set_ylim(0, 1.0)
-        ax_p.set_yticks([0, 0.5, 1])
-        ax_p.set_ylabel("Purity")
-        ax_p.set_xscale("log")
-        ticks = sorted(d.mu.unique())
-        ax_p.set_xticks(ticks)
-        ax_p.set_xticklabels([f"{t:g}" for t in ticks])
-        ax_p.minorticks_off()
-        ax_p.set_xlabel(r"Regularization weight $\mu$")
-        h, l = ax_r.get_legend_handles_labels()
-        fig.legend(h, l, loc="upper center", ncol=3, frameon=False, handlelength=1.8, columnspacing=1.0,
-                   bbox_to_anchor=(0.56, 1.0))
-        _save(fig, out, preview)

@@ -7,14 +7,13 @@ scikit-learn>=1.3
 pandas>=2.0
 pyarrow>=14          # parquet under data/ and results/
 joblib>=1.3          # zoo.py: parallel model fitting, the wall clock of a cell
-optuna>=3.0          # oodselect_paper.py: the authors' hyperparameter search
-torch>=2.0           # oodselect_paper.py: the authors' loss/optimiser (CPU is enough)
+optuna>=3.0          # search.py: the authors' hyperparameter search
+torch>=2.0           # search.py: the authors' loss/optimiser (CPU is enough)
 xgboost>=2.0         # zoo.py: one more learner family; skipped when not installed
 matplotlib>=3.7      # figures
-pytorch_lightning    # optional: test_oodselect_paper.py runs the authors' TestSetFinder with it
-# --- data pipeline (sample_points.py, pull_*.py, prep_nhdplus_units.py, aotil/lobes.py) ---
+# --- data pipeline (sample_points.py, pull_*.py, prep_nhdplus_units.py, make_fema_map.py) ---
 geopandas>=1.0       # GeoParquet points, polygons and lines
-shapely>=2.1         # vectorised geometry; lobes.py needs orient_polygons (2.1)
+shapely>=2.1         # vectorised geometry (also regions.py, export_components.py)
 pyproj>=3.6          # CRS transforms, e.g. lon/lat to the EPSG:5070 working CRS
 pyogrio>=0.7         # reads the NFHL and NHDPlus inputs and writes the FileGDB pull_hydro.py reads
 requests>=2.28       # StreamCat, Soil Data Access, TIGER

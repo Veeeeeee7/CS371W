@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Checks for pull_hydro.py's --processed (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md Part C: the v4
-build merges into data/interim/v4_build, never data/processed). Run from the repo root:
+Checks for pull_hydro.py's --processed (the v4 build merges into data/interim/v4_build, never
+data/processed). Run from the repo root:
 
     .venv/bin/python test_pull_hydro.py
 

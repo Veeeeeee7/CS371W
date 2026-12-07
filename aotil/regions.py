@@ -5,10 +5,14 @@ c = 20 points; Algorithm alg:spatial), named as the paper names them.
 Name of a region: the county that holds most of its points (meta_point_county, the county the point lies in; the
 dataset's county_fips is the county of the point's flood-map panel, which a negative sampled near a county line
 need not lie in), with the county names of data/interim/gis/counties_FL.parquet; ties go to the smaller FIPS code.
-When two regions get the same name, the one with the smaller mean longitude is "(west)" and the other "(east)".
+When regions share a county, they are told apart along the axis on which their centres (mean lon, lat) are farther
+apart: north-south, "(north)" / "(south)", when the spread of the centres' latitudes is larger than that of their
+longitudes, both in km on the ground (a degree of latitude is KM_PER_DEG km, a degree of longitude KM_PER_DEG times
+the cosine of the centres' mean latitude); otherwise east-west, "(west)" / "(east)", which also takes a tie. Three or
+more in one county are numbered along that axis: "(1 from north)", "(2 from north)", ... or "(k from west)".
 
 Component ids rank the components by size, largest first, ties to the component holding the lowest OOD column
-(graph.component_labels), so the 8 regions of the paper's subset are components 0 to 7.
+(graph.component_labels), so the paper's 4 regions are components 0 to 3.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import graph  # noqa: E402
 
 COUNTIES = Path("data/interim/gis/counties_FL.parquet")     # GEOID -> NAME
 LONLAT_TOL = 1e-9          # degrees; the cell's lon/lat are copies of the dataset's
+KM_PER_DEG = 111.195       # km per degree of latitude (mean Earth radius 6,371 km); the names' distances only
 POINT_COLS = ["point_id", "domain", "label", "neg_protocol", "lon", "lat", "tile_50km", "county_fips",
               "meta_point_county", "dfirm_id", "meta_fld_ar_id", "meta_src_row_id", "meta_dist_to_river_m",
               "meta_dist_to_coast_m"]
@@ -77,6 +82,29 @@ def point_county(t: pd.DataFrame) -> pd.Series:
     return t.meta_point_county.astype(object).where(t.meta_point_county.notna(), t.county_fips).astype(str)
 
 
+def spread_km(lon: np.ndarray, lat: np.ndarray) -> tuple[float, float]:
+    """(east-west, north-south) spread of a set of centres in km: the range of their longitudes times KM_PER_DEG
+    times the cosine of their mean latitude, and the range of their latitudes times KM_PER_DEG."""
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    return (float(np.ptp(lon)) * KM_PER_DEG * float(np.cos(np.radians(lat.mean()))),
+            float(np.ptp(lat)) * KM_PER_DEG)
+
+
+def same_county_suffixes(lon: np.ndarray, lat: np.ndarray) -> dict:
+    """Position -> name suffix for two or more regions that share a county, given their centres: split along the
+    axis on which the centres are farther apart (north-south only when strictly farther; a tie stays east-west).
+    Two regions: "north" / "south" or "west" / "east"; more: "k from north" or "k from west", k = 1, 2, ..."""
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    ew, ns = spread_km(lon, lat)
+    if ns > ew:
+        order, ends, start = np.argsort(-lat, kind="stable"), ("north", "south"), "north"
+    else:
+        order, ends, start = np.argsort(lon, kind="stable"), ("west", "east"), "west"
+    if len(order) == 2:
+        return {int(order[0]): ends[0], int(order[1]): ends[1]}
+    return {int(i): f"{k} from {start}" for k, i in enumerate(order, 1)}
+
+
 def regions(mask: np.ndarray, A, rows: pd.DataFrame, names: dict, c: int = graph.C_MIN) -> dict:
     """The selected points with their component, and one row per component of >= c points with its name.
 
@@ -109,14 +137,9 @@ def regions(mask: np.ndarray, A, rows: pd.DataFrame, names: dict, c: int = graph
     comps = pd.DataFrame(comps)
     if len(comps):
         for name, g in comps.groupby("name"):
-            if len(g) == 2:                       # same county: west / east by mean longitude
-                order = g.sort_values("lon_center").index
-                comps.loc[order[0], "name"] = f"{name} (west)"
-                comps.loc[order[1], "name"] = f"{name} (east)"
-            elif len(g) > 2:
-                order = g.sort_values("lon_center").index
-                for k, i in enumerate(order, 1):
-                    comps.loc[i, "name"] = f"{name} ({k} from west)"
+            if len(g) > 1:
+                for i, suffix in same_county_suffixes(g.lon_center.to_numpy(), g.lat_center.to_numpy()).items():
+                    comps.loc[g.index[i], "name"] = f"{name} ({suffix})"
     name_of = dict(zip(comps.component, comps.name)) if len(comps) else {}
     sel["component_name"] = sel.component.map(name_of).fillna("")
     sel = sel.sort_values(["component", "ood_index"], kind="stable").reset_index(drop=True)

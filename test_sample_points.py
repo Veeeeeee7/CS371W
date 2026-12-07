@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Checks for the candidate design of sample_points.py (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md
-D1 and D2). Run from the repo root:
+Checks for the candidate design of sample_points.py (exact candidate counts, no
+polygon cap for positives). Run from the repo root:
 
     .venv/bin/python test_sample_points.py
 

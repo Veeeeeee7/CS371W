@@ -2,16 +2,17 @@
 """Export the regions (components) of one subset search for GIS error analysis: a GeoPackage, CSVs, a README, zipped.
 
 The regions are the connected components of at least --min-size points of the subset a search selects (the paper's
-analyzed method is GTV + smoothing at S = 500, mu = 3, c = 20). For each region point the export gives its location,
-its FEMA attributes, the nine model features as the models see them (plus readable versions), the share of the 290
-models that classify it correctly, and its caliper matches among the held-out Zone AE points (the paper's Region
-Analysis). Output: exports/<method>_S<S>_mu<mu>_c<c>_<run date>/ and a .zip of it.
+analyzed method is GTV + smoothing at S = 500, the run's chosen mu of GTV, c = 20). For each region point the export
+gives its location, its FEMA attributes, the nine model features as the models see them (plus readable versions), the
+share of the 290 models that classify it correctly, and its caliper matches among the held-out Zone AE points (the
+paper's Region Analysis). Output: exports/<method>_S<S>_mu<mu>_c<c>_<run date>/ and a .zip of it.
 
 Examples:
   .venv/bin/python export_components.py --method "GTV+smoothing"                  # the paper's regions, latest run
   .venv/bin/python export_components.py --method Laplacian --S 1000 --run results/2026-11-12
-Methods: OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing (mu is ignored for
-OODSelect, which is mu = 0). Needs a run folder with the stages zoo and search (and smooth for the stored masks).
+Methods: OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing. --mu defaults to the mu
+the run chose for the method's loss (settings.mu of its manifest.json) and is ignored for OODSelect, which is mu = 0.
+Needs a run folder with the stages zoo and search (and smooth for the stored masks).
 """
 from __future__ import annotations
 
@@ -55,8 +56,8 @@ POINT_COLS = BASE_COLS + ["n_matches", "match_label_disagreement"]
 DICTIONARY = [
     ("component_id", "Region number: 0 is the largest region, ties to the region holding the lowest point index. "
                      "In selected_not_in_component: -1."),
-    ("component_name", "The county holding most of the region's points; (west)/(east) by mean longitude when two "
-                       "regions share a county."),
+    ("component_name", "The county holding most of the region's points. When two regions share a county, (north)/(south) "
+                       "or (west)/(east), along the direction in which their centres are farther apart on the ground."),
     ("point_id", "The point's id in the project's dataset (data/processed_v4/dataset_FL.parquet)."),
     ("lon, lat", "Longitude and latitude in degrees, NAD83 (EPSG:4269), as in the dataset."),
     ("x_5070, y_5070", "The same point in metres, CONUS Albers Equal Area (EPSG:5070), the dataset's geometry."),
@@ -112,6 +113,19 @@ def latest_complete() -> Path:
     if not runs:
         raise SystemExit("no complete run under results/: run `run_experiments.py --stage all` first, or pass --run")
     return max(runs, key=lambda p: p.name)
+
+
+def run_mu(man: dict, method: str) -> float:
+    """The mu the run chose for a loss, from its manifest (settings.mu: one value per loss; one number for both
+    losses in the runs before 2026-11-17); 0 for OODSelect."""
+    if method == "oodselect":
+        return 0.0
+    mu = man.get("settings", {}).get("mu")
+    if isinstance(mu, dict):
+        mu = mu.get(method)
+    if mu is None:
+        raise SystemExit(f"the run's manifest.json records no mu for {method}: pass --mu")
+    return float(mu)
 
 
 def subset_mask(run: Path, method: str, smoothing: bool, mu: float, S: int, A) -> np.ndarray:
@@ -195,7 +209,8 @@ same kind of land differently there.
 - `points.csv`: one row per point in a region, sorted by region then point id.
 - `components/<NN>_<name>.csv`: the same rows, one file per region (NN = rank by size).
 - `components_summary.csv`: one row per region: id, name, number of points, counties, tiles, centroid lon/lat,
-  extent (bounding-box diagonal in km, EPSG:5070), share labeled flood, unmatched share and eta (the paper's Table 3).
+  extent (bounding-box diagonal in km, EPSG:5070), share labeled flood, unmatched share and eta (the paper's Table
+  tab:regions).
 - `selected_not_in_component.csv`: the selected points outside every region (`component_id` = -1; `piece_id` and
   `piece_size` give the small connected piece each belongs to).
 - `matches.csv`: one row per (region point, matched Zone AE point): the region point's id and label, the matched point's
@@ -224,7 +239,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--method", required=True, choices=list(METHODS), help="the search whose regions to export")
     ap.add_argument("--S", type=int, default=500, help="budget (default 500)")
-    ap.add_argument("--mu", type=float, default=3.0, help="regularization weight of the Laplacian and GTV (default 3)")
+    ap.add_argument("--mu", type=float, default=None,
+                    help="regularization weight of the Laplacian or GTV (default: the run's chosen mu of that loss)")
     ap.add_argument("--min-size", type=int, default=20, help="c, the minimum region size (default 20)")
     ap.add_argument("--run", type=Path, help="run folder (default: the latest complete one under results/)")
     ap.add_argument("--out-root", type=Path, default=Path("exports"), help="parent folder (default exports/)")
@@ -237,7 +253,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"{run} is not a run folder (no manifest.json)")
     man = json.loads(man_path.read_text())
     method, smoothing = METHODS[a.method]
-    mu = 0.0 if method == "oodselect" else a.mu
+    mu = 0.0 if method == "oodselect" else (a.mu if a.mu is not None else run_mu(man, method))
     zoo_npz = run / "zoo" / f"{TAG}.npz"
     if not zoo_npz.exists():
         raise SystemExit(f"{zoo_npz} is missing: run `run_experiments.py --stage zoo --out {run}`")
@@ -308,10 +324,11 @@ def main(argv=None) -> int:
         unmatched_share=float(reg_rows.loc[c.component, "unmatched"]) if len(reg_rows) else np.nan,
         eta=float(reg_rows.loc[c.component, "eta"]) if len(reg_rows) else np.nan) for _, c in comps.iterrows()])
 
-    # Against the run's Table 3 when this is the analyzed method.
-    check = "not the run's analyzed method (no Table 3 to compare)"
+    # Against the run's Table tab:regions when this is the analyzed method.
+    check = "not the run's analyzed method (no Table tab:regions to compare)"
     table3 = run / "match" / "table.csv"
-    if (a.method, a.S, mu, a.min_size) == ("GTV+smoothing", 500, 3.0, 20) and table3.exists() and len(summary):
+    if (a.method, a.S, mu, a.min_size) == ("GTV+smoothing", 500, run_mu(man, "gtv"), 20) and table3.exists() \
+            and len(summary):
         t3 = pd.read_csv(table3)
         t3 = t3[t3.kind == "region"].set_index("component")
         same = all(int(t3.loc[r.component_id, "n"]) == r.n_points
@@ -362,7 +379,7 @@ def main(argv=None) -> int:
                                                    folder / "selected_not_in_component.csv", folder / "matches.csv"]}
     assert back["points"] == csvs["points.csv"] == len(out_pts) and back["regions"] == len(summary)
     print(f"  {len(summary)} regions holding {len(out_pts)} of {int(mask.sum())} selected points; "
-          f"{len(out_rest)} selected points outside; {len(matches)} matches; Table 3 check: {check}")
+          f"{len(out_rest)} selected points outside; {len(matches)} matches; Table tab:regions check: {check}")
     print(f"  GeoPackage layers read back: {back}")
     print(f"  CSVs read back: {csvs}; {len(list((folder / 'components').glob('*.csv')))} component files")
     print(f"wrote {folder}/ (README.md, regions.gpkg, points.csv, components/, components_summary.csv, "

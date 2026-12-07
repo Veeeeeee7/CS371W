@@ -8,7 +8,7 @@
       for every metric, pooled Delta != 0 (the paper's "Aggregation hides the shift" in miniature);
    b. a tile where one set has a single class: left out of AUROC (and counted), kept for accuracy;
    c. the Palm Beach numbers, the tile table and corr_te on all OOD points.
-4. The real cell (skipped when data/interim/aotil/cells_v4_2026-11-07 or the dataset is missing): the paper's Table 1.
+4. The real cell (skipped when data/interim/aotil/cells_v4_2026-11-07 or the dataset is missing): Table tab:shift.
 """
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def check_real():
     s = shift.shift(z, models, ds)["summary"]
     m = s["metrics"]
     got = [round(m[k][f], 3) for k in ("acc", "auc", "f1") for f in ("pooled_delta", "tile_delta")]
-    check(got == [-0.034, 0.017, -0.038, 0.029, -0.016, 0.068], f"Table 1 Deltas {got}")
+    check(got == [-0.034, 0.017, -0.038, 0.029, -0.016, 0.068], f"Table tab:shift Deltas {got}")
     check([m[k]["tiles_worse"] for k in ("acc", "auc", "f1")] == [19, 19, 22]
           and [m[k]["n_tiles"] for k in ("acc", "auc", "f1")] == [27, 25, 27], "19/27, 19/25, 22/27 tiles")
     check([round(m[k]["holm_p"], 3) for k in ("auc", "f1", "acc")] == [0.044, 0.016, 0.091], "Holm p 0.044, 0.016, 0.091")

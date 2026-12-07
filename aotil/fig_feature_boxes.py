@@ -7,11 +7,9 @@ outliers drawn) and one 100%-stacked bar per set for the three categorical ones 
 seven most common classes plus "other"; soil flood frequency; fluvial class, over the points with a
 soil class).
 
-Adapted from Victor's approved design, Claude outputs/fig-feature-boxes-2026-11-07/fig_feature_boxes.py
-(docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md Part F): the sets come from zoo.split_tiles and
-zoo.subset, terrain variability is elev_sd_r300, the water-unit recoding is gone (pull_soil_points.py
-already leaves water units missing), and land cover's classes are the seven most common of the data.
-Layout, colours and whiskers are the design's.
+The sets come from zoo.split_tiles and zoo.subset, terrain variability is elev_sd_r300, water units are
+already missing in the soil features (pull_soil_points.py), and land cover's classes are the seven most common
+of the data.
 
 run_experiments.py --stage data writes the sets (figure_sets) and the land-cover classes (top_classes) to the run
 folder; make_paper.py draws the figure from them (draw).

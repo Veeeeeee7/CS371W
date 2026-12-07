@@ -72,12 +72,15 @@ def t_interval(x, level=0.95):
     return m - h, m + h
 
 
-def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | None = None) -> dict:
-    """Table tab:shift and the paragraph's numbers.
+def tile_values(z, ti) -> dict:
+    """Every model's accuracy, AUROC and F1 within each test tile, on the ID and on the OOD test points.
 
-    z: the cell's npz arrays (S_ood, S_id, y_ood, y_id, tile_50km, point_id_id); models: its model table;
-    dataset: the point table indexed by point_id with tile_50km and meta_point_county. Returns
-    dict(summary=..., per_tile=DataFrame, per_model=DataFrame)."""
+    z: the cell's npz arrays (S_ood, S_id, y_ood, y_id, tile_50km); ti: the tile of each ID test point (the cell
+    stores the OOD points' tiles only). Returns dict(tiles: every tile holding a test point of either set, sorted;
+    cols: metric -> (ID, OOD) lists with one vector over the models per tile, NaN where the metric is undefined in
+    the tile (accuracy: both sets present; F1: floods in both sets; AUROC: both classes in both sets); ok: metric ->
+    one flag per tile; matrices: metric -> (ID, OOD) arrays of models x tiles; and the arrays yo, yi, Zo, Zi (correct
+    or not), to, ti)."""
     yo, yi = np.asarray(z["y_ood"]), np.asarray(z["y_id"])
     Zo = (z["S_ood"] > 0.5) | ((z["S_ood"] == 0.5) & (yo[None] == 0))
     Zi = (z["S_id"] > 0.5) | ((z["S_id"] == 0.5) & (yi[None] == 0))
@@ -86,17 +89,11 @@ def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | N
     Po = np.where(yo[None] == 1, 1 - (1 - z["S_ood"]), 1 - z["S_ood"])
     Pi = np.where(yi[None] == 1, 1 - (1 - z["S_id"]), 1 - z["S_id"])
     to = np.asarray(z["tile_50km"]).astype(str)
-    ti = dataset.loc[np.asarray(z["point_id_id"]).astype(str), "tile_50km"].astype(str).values
-    county_names = county_names or {}
-
-    acc_i, f1_i = acc_f1_rows(Zi, yi)
-    acc_o, f1_o = acc_f1_rows(Zo, yo)
-    pooled = dict(acc=(float(acc_i.mean()), float(acc_o.mean())), f1=(float(f1_i.mean()), float(f1_o.mean())),
-                  auc=(float(models.auc_id.mean()), float(models.auc_ood.mean())))
+    ti = np.asarray(ti).astype(str)
 
     tiles = sorted(set(to) | set(ti))
-    per = {m: dict(ID=[], A=[]) for m in METRICS}
-    rows = []
+    cols = {m: ([], []) for m in METRICS}
+    ok = {m: [] for m in METRICS}
     for tile in tiles:
         mo, mi = to == tile, ti == tile
         both = mo.any() and mi.any()
@@ -107,15 +104,41 @@ def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | N
         values = {"acc": (both, ai, ao), "f1": (floods, fi, fo),
                   "auc": (classes, auc_rows(Pi[:, mi], yi[mi]) if classes else None,
                           auc_rows(Po[:, mo], yo[mo]) if classes else None)}
+        for m, (good, vi, vo) in values.items():
+            cols[m][0].append(vi if good else np.full(Zo.shape[0], np.nan))
+            cols[m][1].append(vo if good else np.full(Zo.shape[0], np.nan))
+            ok[m].append(bool(good))
+    matrices = {m: (np.array(cols[m][0]).T, np.array(cols[m][1]).T) for m in METRICS}      # models x tiles
+    return dict(tiles=tiles, cols=cols, ok=ok, matrices=matrices, yo=yo, yi=yi, Zo=Zo, Zi=Zi, to=to, ti=ti)
+
+
+def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | None = None) -> dict:
+    """Table tab:shift and the paragraph's numbers.
+
+    z: the cell's npz arrays (S_ood, S_id, y_ood, y_id, tile_50km, point_id_id); models: its model table;
+    dataset: the point table indexed by point_id with tile_50km and meta_point_county. Returns
+    dict(summary=..., per_tile=DataFrame, per_model=DataFrame)."""
+    ti = dataset.loc[np.asarray(z["point_id_id"]).astype(str), "tile_50km"].astype(str).values
+    v = tile_values(z, ti)
+    yo, yi, Zo, Zi, to, ti, tiles = v["yo"], v["yi"], v["Zo"], v["Zi"], v["to"], v["ti"], v["tiles"]
+    county_names = county_names or {}
+
+    acc_i, f1_i = acc_f1_rows(Zi, yi)
+    acc_o, f1_o = acc_f1_rows(Zo, yo)
+    pooled = dict(acc=(float(acc_i.mean()), float(acc_o.mean())), f1=(float(f1_i.mean()), float(f1_o.mean())),
+                  auc=(float(models.auc_id.mean()), float(models.auc_ood.mean())))
+
+    rows = []
+    for j, tile in enumerate(tiles):
+        mo, mi = to == tile, ti == tile
         row = dict(tile=tile, n_id=int(mi.sum()), n_ood=int(mo.sum()),
                    flood_id=float(yi[mi].mean()) if mi.any() else np.nan,
                    flood_ood=float(yo[mo].mean()) if mo.any() else np.nan)
-        for m, (ok, vi, vo) in values.items():
-            per[m]["ID"].append(vi if ok else np.full(Zo.shape[0], np.nan))
-            per[m]["A"].append(vo if ok else np.full(Zo.shape[0], np.nan))
-            row[f"{m}_id"] = float(np.mean(vi)) if ok else np.nan
-            row[f"{m}_ood"] = float(np.mean(vo)) if ok else np.nan
-            row[f"{m}_delta"] = float(np.mean(vi - vo)) if ok else np.nan
+        for m in ("acc", "f1", "auc"):                    # the column order of per_tile.csv
+            good, vi, vo = v["ok"][m][j], v["cols"][m][0][j], v["cols"][m][1][j]
+            row[f"{m}_id"] = float(np.mean(vi)) if good else np.nan
+            row[f"{m}_ood"] = float(np.mean(vo)) if good else np.nan
+            row[f"{m}_delta"] = float(np.mean(vi - vo)) if good else np.nan
         pts = dataset.loc[np.concatenate([np.asarray(z["point_id"]).astype(str)[mo],
                                           np.asarray(z["point_id_id"]).astype(str)[mi]])]
         top = pts.meta_point_county.dropna().astype(str).value_counts()
@@ -125,8 +148,7 @@ def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | N
 
     res = {}
     for m in METRICS:
-        I = np.array(per[m]["ID"]).T                      # models x tiles
-        A = np.array(per[m]["A"]).T
+        I, A = v["matrices"][m]                           # models x tiles
         keep = ~np.isnan(I).all(0)
         d_tile = np.nanmean(I[:, keep] - A[:, keep], axis=0)   # each tile's Delta, mean over models
         res[m] = dict(pooled_id=pooled[m][0], pooled_ood=pooled[m][1],

@@ -14,7 +14,6 @@ data/raw/nhdplus/NHDPlusV21_{ST}.gdb:
 pull_hydro.py takes the point's catchment (FEATUREID) from the first and the distances to the
 nearest river flowline and to the coastline (by FTYPE) from the second.
 Features are kept whole if they touch the state's FIRM-panel extent plus PAD_DEG.
-See docs/FEATURE-SOURCES.md section 8.
 
     python prep_nhdplus_units.py [--overwrite]
 """
