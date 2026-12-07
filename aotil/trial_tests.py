@@ -20,9 +20,15 @@ The paper's version uses K = 20; K = 10 and all completed trials are written as 
 search are not independent draws (Optuna's sampler steers later trials towards earlier good ones), so the p-values
 describe how separated the groups are, not a sampling guarantee.
 
+Smoothing's gain (the paper's Ablation), over the same K = 20 trials of each search: the paired difference in
+purity - corr_te between a trial's subset with and without smoothing, the trials where it is positive, and the
+one-sided Wilcoxon signed-rank test that smoothing raises it (alternative "greater"), with Holm's correction over the
+three searches.
+
   run(run_folder)   everything, written to <run>/tests/: trial_tests.csv (per K and group: n, median and quartiles of
                     purity and corr_te, the trials with corr_te < 0, the test, its statistic, raw and Holm p-values),
-                    trial_values.csv (one row per trial and group) and tab_trial_tests.tex (K = 20, booktabs)
+                    smoothing_tests.csv (per search: the K = 20 trials smoothing raises, the test), trial_values.csv
+                    (one row per trial and group) and tab_trial_tests.tex (the paper's Table tab:trialtests, K = 20)
 Command line: .venv/bin/python aotil/trial_tests.py --run results/2026-11-17
 """
 from __future__ import annotations
@@ -117,6 +123,31 @@ def tests(values: pd.DataFrame, k: int | None) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def smoothing_tests(values: pd.DataFrame, k: int) -> pd.DataFrame:
+    """Per search, smoothing's paired gain in purity - corr_te over its k best trials: the trials it raises, the
+    median gain, and the one-sided Wilcoxon signed-rank p (alternative "greater"), raw and Holm-adjusted over the
+    searches."""
+    rows = []
+    for _, name in SEARCHES:
+        v = values[(values.search == name) & (values["rank"] < k)]
+        a = v[~v.smoothing.astype(bool)].set_index("rank").sort_index()
+        b = v[v.smoothing.astype(bool)].set_index("rank").sort_index()
+        if not np.array_equal(a.trial.to_numpy(), b.trial.to_numpy()):
+            raise ValueError(f"{name}: the trials with and without smoothing differ")
+        d = ((b.purity - b.r_te) - (a.purity - a.r_te)).to_numpy()
+        if np.all(d == 0):
+            stat, p = 0.0, 1.0
+        else:
+            res = wilcoxon(d, alternative="greater")
+            stat, p = float(res.statistic), float(res.pvalue)
+        rows.append(dict(k=k, search=name, n=len(d), n_raised=int((d > 0).sum()), median_gain=float(np.median(d)),
+                         test="Wilcoxon signed-rank (paired by trial)", statistic=stat, p_raw=p))
+    t = pd.DataFrame(rows)
+    adjusted = holm(dict(zip(t.search, t.p_raw)))
+    t["p_holm"] = t.search.map(adjusted)
+    return t
+
+
 def fmt_p(p: float) -> str:
     """Three decimals with a leading zero; below 0.001 as $<$0.001."""
     return "--" if not np.isfinite(p) else ("$<$0.001" if p < 0.0005 else f"{p:.3f}")
@@ -127,15 +158,16 @@ def fmt_signed(x: float) -> str:
 
 
 def latex(table: pd.DataFrame) -> str:
-    """The K = 20 table: purity and corr_te as median [first quartile, third quartile], the raw and Holm p-values."""
-    lines = [r"\begin{tabular}{@{}lcccc@{}}", r"\toprule",
-             r"\textbf{Points} & \textbf{Purity} & $\boldsymbol{\text{corr}_\text{te}}$ & $\boldsymbol{p}$ & "
-             r"$\boldsymbol{p}$ \textbf{(Holm)} \\", r"\midrule"]
+    """The paper's Table tab:trialtests for one K: purity and corr_te as median [first quartile, third quartile] and
+    the Holm-adjusted p of the test that GTV + smoothing has the higher purity (-- on its own row)."""
+    lines = [r"\begin{tabular}{@{}lccc@{}}", r"\toprule",
+             r"\textbf{Points} & \textbf{Purity} & $\boldsymbol{\text{corr}_\text{te}}$ & $\boldsymbol{p}$ \\",
+             r"\midrule"]
     for _, r in table.iterrows():
         label = r"\quad + smoothing" if r.smoothing else r.search
         lines.append(f"{label} & {r.purity_median:.2f} [{r.purity_q1:.2f}, {r.purity_q3:.2f}] & "
                      f"{fmt_signed(r.r_te_median)} [{fmt_signed(r.r_te_q1)}, {fmt_signed(r.r_te_q3)}] & "
-                     f"{fmt_p(r.p_raw)} & {fmt_p(r.p_holm)} \\\\")
+                     f"{fmt_p(r.p_holm)} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
@@ -168,7 +200,7 @@ def run(run_dir: Path, out_dir: Path | None = None) -> dict:
         v.insert(0, "search", name)
         v.insert(1, "unit", unit)
         v = v.merge(ranked[["trial", "val_last"]], on="trial")
-        # The first trial is the reported subset: it must reproduce the run's own table (Table 2's row).
+        # The first trial is the reported subset: it must reproduce the run's own table (its row of Table tab:search).
         for sm in (False, True):
             mine = v[(v["rank"] == 0) & (v.smoothing == sm)].iloc[0]
             theirs = stored[(stored.unit == unit) & (stored.smoothing.astype(bool) == sm)].iloc[0]
@@ -183,15 +215,17 @@ def run(run_dir: Path, out_dir: Path | None = None) -> dict:
     tables = [tests(values, k) for k in (K_MAIN, *K_ROBUST)]
     table = pd.concat(tables, ignore_index=True)
     main = tables[0]
+    smooth = smoothing_tests(values, K_MAIN)
     ours = values[(values.search == OURS[0]) & values.smoothing & (values["rank"] < K_MAIN)]
     summary = dict(k=K_MAIN, gtv_smoothing_r_te_negative=int((ours.r_te < 0).sum()), n=len(ours),
                    mu=mu, notes=notes)
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "trial_tests.csv", index=False)
+    smooth.to_csv(out_dir / "smoothing_tests.csv", index=False)
     values.to_csv(out_dir / "trial_values.csv", index=False)
     (out_dir / "tab_trial_tests.tex").write_text(latex(main) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return dict(table=table, values=values, summary=summary, out=out_dir)
+    return dict(table=table, smoothing=smooth, values=values, summary=summary, out=out_dir)
 
 
 def main(argv=None) -> int:
@@ -208,7 +242,10 @@ def main(argv=None) -> int:
         print(show.to_string(index=False))
     s = out["summary"]
     print(f"GTV + smoothing: {s['gtv_smoothing_r_te_negative']} of its {s['n']} best trials have corr_te < 0")
-    print(f"wrote {out['out']}/trial_tests.csv, trial_values.csv, tab_trial_tests.tex and summary.json")
+    with pd.option_context("display.width", 220):
+        print(out["smoothing"].drop(columns="test").to_string(index=False))
+    print(f"wrote {out['out']}/trial_tests.csv, smoothing_tests.csv, trial_values.csv, tab_trial_tests.tex and "
+          f"summary.json")
     return 0
 
 

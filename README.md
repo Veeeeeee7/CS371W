@@ -25,11 +25,11 @@ Stages, each resumable (a finished unit is skipped; `--force` redoes it) and sel
 |---|---|---|
 | `zoo` | `zoo/`: the 369 grid settings fitted on the Zone AE training points, 290 kept (1 degenerate, 78 duplicates), scored on the ID and OOD test points | Models, Table tab:models |
 | `data` | `data/`: set sizes, flood shares, missing values, tile counts (50 and 110 km), variogram ranges, the 10-NN distance, Figure 1's points | Data Construction, Figure 1 |
-| `shift` | `shift/`: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach, corr_te on all Zone A | Table 1, "Aggregation hides the shift" |
-| `search` | `search/<unit>/`: 55 searches, one single-threaded process each, `--jobs` at a time: OODSelect, the Laplacian (mu 10) and GTV (mu 30) at 13 budgets (10 to 15,000), and the mu sweep at S = 500 (each loss at the other 8 values of mu from 0.01 to 100). Each search keeps the final weights of every trial (`theta_trials.npy`) | Table 2, the budget and trade-off figures |
-| `smooth` | `smooth/`: every search's subset alone and + smoothing: corr_te [95% CI], validation correlation, components, purity | Table 2, Ablation, the budget and trade-off figures |
-| `regions` | `regions/`: the components of GTV + smoothing at S = 500 (mu 30) and their county names | the maps figure, Table 3 |
-| `match` | `match/`: caliper matching of each region, all regions, Other Zone A, Zone AE baseline | Table 3 |
+| `shift` | `shift/`: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach, corr_te on all Zone A | Table tab:shift, "Aggregation hides the shift" |
+| `search` | `search/<unit>/`: 55 searches, one single-threaded process each, `--jobs` at a time: OODSelect, the Laplacian (mu 10) and GTV (mu 30) at 13 budgets (10 to 15,000), and the mu sweep at S = 500 (each loss at the other 8 values of mu from 0.01 to 100). Each search keeps the final weights of every trial (`theta_trials.npy`) | Table tab:search, the budget and trade-off figures |
+| `smooth` | `smooth/`: every search's subset alone and + smoothing: corr_te [95% CI], validation correlation, components, purity | Table tab:search, Ablation, the budget and trade-off figures |
+| `regions` | `regions/`: the components of GTV + smoothing at S = 500 (mu 30) and their county names | the maps figure, Table tab:regions |
+| `match` | `match/`: caliper matching of each region, all regions, Other Zone A, Zone AE baseline | Table tab:regions |
 
 `manifest.json` records the git commit, the settings, seeds, package versions, input file hashes and timings.
 Logs go to `logs/<run folder name>/`. Useful flags: `--out`, `--jobs`, `--dry-run` (the plan and its estimated
@@ -45,11 +45,14 @@ the test correlation is never read). Its `choice.json` is copied into `MU` at th
 
 Reads one run folder (`--run`, default the latest complete one) and
 
-- prints Tables 1-3, Table tab:perf (after `aotil/perf.py`, below) and the Appendix table in the terminal, and writes
-  paste-ready LaTeX tabular blocks in the paper's format to `<run>/paper/tables/`;
-- writes `<run>/paper/numbers.md`: every number the prose states, by paragraph, the choice of mu and the mu sweep
-  table behind it, the run's self-checks, and, when the paper's LaTeX source is at `CS371_Cho_Li/acl_latex.tex`
-  (not part of this repository; `--paper` points elsewhere), a check of every table row and number against it;
+- prints the paper's seven tables of results in the terminal: Tables tab:shift, tab:search, tab:regions,
+  tab:models, and tab:perf, tab:trialtests and tab:regiontests once the modules of section 4 below have run. It
+  writes each as a paste-ready LaTeX tabular block in the paper's layout to `<run>/paper/tables/`;
+- writes `<run>/paper/numbers.md`: every number the paper states, paragraph by paragraph in the paper's order, the
+  choice of mu and the mu sweep table behind it, and the run's self-checks. When the paper's LaTeX source is at
+  `CS371_Cho_Li/acl_latex.tex` (not part of this repository; `--paper` points elsewhere), it also checks every
+  table row and phrase against the paper's text, leaving LaTeX comments out. A statement of the paper that does not
+  hold on the run is marked "[does not hold on this run]" and fails the check;
 - draws `fig_feature_boxes.pdf`, `fig_maps.pdf`, `fig_budgets.pdf` and `fig_tradeoff.pdf` into `<run>/paper/figures/`
   with PNG previews, and copies the PDFs to `CS371_Cho_Li/figures/` (a replaced file moves to
   `CS371_Cho_Li/figures/old/<name>_vN.pdf` first; `--no-copy` skips the copy).
@@ -66,12 +69,13 @@ selected_not_in_component and matches, `points.csv`, one CSV per region, `compon
 ### 4. After a run: the significance tests and breakdowns
 
 Three modules read a finished run folder and write into it (each has `--help`; none starts a search). Run them before
-`make_paper.py`, which reads `perf/by_model_strength.csv` for Table tab:perf:
+`make_paper.py`, which reads their outputs for Tables tab:perf, tab:trialtests and tab:regiontests and for the
+numbers of the Analysis and the appendix:
 
 ```bash
-.venv/bin/python aotil/trial_tests.py --run results/2026-11-17             # <run>/tests/: purity across trials
+.venv/bin/python aotil/trial_tests.py --run results/2026-11-17             # <run>/tests/: purity across trials (Table tab:trialtests), smoothing's gain per search
 .venv/bin/python aotil/perf.py --run results/2026-11-17                    # <run>/perf/: the shift by model strength (Table tab:perf), recall, specificity, class shares, runtimes
-.venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8   # <run>/region_tests/: regions vs. random regions
+.venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8   # <run>/region_tests/: regions vs. random regions (Table tab:regiontests)
 ```
 
 ## Layout

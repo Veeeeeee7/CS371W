@@ -137,9 +137,12 @@ def check_table():
     u = t[(t.pool == "Other Zone A") & (t.metric == "unmatched")].set_index("region")
     check(u.loc["Liberty", "p_raw"] == 1.0, "an unmatched share of 0 can never be significant (every null value is >= 0)")
     tex = rt.latex(t).splitlines()
-    check(tex[0] == r"\begin{tabular}{@{}lccccc@{}}" and "Liberty & 0.70 & 0." in tex[5] and tex[5].count("0.010") == 2
-          and r"\addlinespace" in tex and sum("multicolumn" in x for x in tex) == 2 and tex[-2] == r"\bottomrule",
-          "booktabs, two blocks, two decimals for the shares, three for the p-values")
+    check(tex[0] == r"\begin{tabular}{@{}lccccc@{}}" and "Random regions of other Zone A" in tex[2]
+          and "Random regions of Zone AE" in tex[2] and tex[4].startswith(r"\textbf{Region} & \textbf{Observed} & ")
+          and "Liberty & 0.70 & 0." in tex[7] and tex[7].count("0.010") == 2 and r"\addlinespace" not in tex
+          and sum("multicolumn" in x for x in tex) == 3 and r"Label disagreement $\eta$" in tex[6]
+          and tex[-2] == r"\bottomrule", "the paper's layout (a header per pool, two blocks), two decimals for the "
+                                          "shares, three for the p-values")
 
 
 def check_stored():
@@ -151,7 +154,7 @@ def check_stored():
     S = rt.load(run)
     san = rt.sanity(S)["check"]
     check(san["ok"] and san["equals_region_match_run"] and san["equals_stored_table"] and san["max_abs_diff_vs_stored"] == 0.0,
-          f"the real regions reproduce Table 3 exactly ({san['rows']} rows, eps {san['eps']:.4f})")
+          f"the real regions reproduce Table tab:regions exactly ({san['rows']} rows, eps {san['eps']:.4f})")
     one = rt.all_draws(S, 3, 1, rt.DATA)
     two = rt.all_draws(S, 3, 2, rt.DATA)
     check(one.equals(two) and len(one) == 2 * 3 * (len(S["members"]) + 1) and (one[one.component >= 0].n > 0).all(),

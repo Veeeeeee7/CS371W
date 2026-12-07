@@ -209,7 +209,8 @@ same kind of land differently there.
 - `points.csv`: one row per point in a region, sorted by region then point id.
 - `components/<NN>_<name>.csv`: the same rows, one file per region (NN = rank by size).
 - `components_summary.csv`: one row per region: id, name, number of points, counties, tiles, centroid lon/lat,
-  extent (bounding-box diagonal in km, EPSG:5070), share labeled flood, unmatched share and eta (the paper's Table 3).
+  extent (bounding-box diagonal in km, EPSG:5070), share labeled flood, unmatched share and eta (the paper's Table
+  tab:regions).
 - `selected_not_in_component.csv`: the selected points outside every region (`component_id` = -1; `piece_id` and
   `piece_size` give the small connected piece each belongs to).
 - `matches.csv`: one row per (region point, matched Zone AE point): the region point's id and label, the matched point's
@@ -323,8 +324,8 @@ def main(argv=None) -> int:
         unmatched_share=float(reg_rows.loc[c.component, "unmatched"]) if len(reg_rows) else np.nan,
         eta=float(reg_rows.loc[c.component, "eta"]) if len(reg_rows) else np.nan) for _, c in comps.iterrows()])
 
-    # Against the run's Table 3 when this is the analyzed method.
-    check = "not the run's analyzed method (no Table 3 to compare)"
+    # Against the run's Table tab:regions when this is the analyzed method.
+    check = "not the run's analyzed method (no Table tab:regions to compare)"
     table3 = run / "match" / "table.csv"
     if (a.method, a.S, mu, a.min_size) == ("GTV+smoothing", 500, run_mu(man, "gtv"), 20) and table3.exists() \
             and len(summary):
@@ -378,7 +379,7 @@ def main(argv=None) -> int:
                                                    folder / "selected_not_in_component.csv", folder / "matches.csv"]}
     assert back["points"] == csvs["points.csv"] == len(out_pts) and back["regions"] == len(summary)
     print(f"  {len(summary)} regions holding {len(out_pts)} of {int(mask.sum())} selected points; "
-          f"{len(out_rest)} selected points outside; {len(matches)} matches; Table 3 check: {check}")
+          f"{len(out_rest)} selected points outside; {len(matches)} matches; Table tab:regions check: {check}")
     print(f"  GeoPackage layers read back: {back}")
     print(f"  CSVs read back: {csvs}; {len(list((folder / 'components').glob('*.csv')))} component files")
     print(f"wrote {folder}/ (README.md, regions.gpkg, points.csv, components/, components_summary.csv, "

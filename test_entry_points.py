@@ -7,15 +7,15 @@ Run from the repo root: .venv/bin/python test_entry_points.py
    steps): every stage writes its outputs and marks itself in manifest.json (git commit, settings with the mu of each
    loss, package versions, input hashes, timings); the run is not "complete" (52 searches missing); a second call
    skips every finished unit; a missing input names the stage to run.
-3. make_paper.py --no-copy on that run: Tables 1-3 and the Appendix table as .tex blocks in the paper's format,
-   numbers.md with self-checks and the check against a paper file, the maps and feature figures; the budget and
-   trade-off figures are skipped (their searches are missing); the figure install keeps old versions as
-   figures/old/<name>_vN.
+3. make_paper.py --no-copy on that run: Tables tab:shift, tab:search, tab:regions and tab:models as .tex blocks in
+   the paper's format, numbers.md with self-checks and the check against a paper file, the maps and feature figures;
+   the budget and trade-off figures are skipped (their searches are missing); the figure install keeps old versions
+   as figures/old/<name>_vN.
 4. export_components.py --method GTV+smoothing on that run: the folder and its zip, the GeoPackage layers and the CSVs
-   with the documented columns, counts that agree with the run's Table 3.
+   with the documented columns, counts that agree with the run's Table tab:regions.
 5. The analysis modules on that run: trial_tests (the purity tests across trials), perf (recall and specificity
    shift, class shares, runtimes, the shift by model strength) and region_tests (regions against random same-size
-   regions) write their tables; make_paper.py then adds Table tab:perf.
+   regions) write their tables; make_paper.py then adds Tables tab:perf and tab:trialtests.
 """
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def check_pipeline(tmp: Path) -> Path:
     check(len(sub) == 6 and set(sub.S) == {500} and (sub.n == 500).all(), "6 subsets of 500 points (3 searches x smoothing)")
     t = pd.read_csv(run / "match" / "table.csv")
     check(t.kind.tolist()[-3:] == ["pooled", "other", "baseline"] and (t.kind == "region").sum() >= 1,
-          f"Table 3 rows: {(t.kind == 'region').sum()} regions, all regions, Other Zone A, baseline")
+          f"Table tab:regions rows: {(t.kind == 'region').sum()} regions, all regions, Other Zone A, baseline")
     log_ok = (tmp / "logs" / "run_experiments.log").exists() and (tmp / "logs" / "search" / f"{gtv}.log").exists()
     check(log_ok and f"search: done {gtv}" in out, "logs: the run's and one per search; progress lines")
     theta = np.load(run / "search" / gtv / "theta.npy")
@@ -166,8 +166,8 @@ def check_export(tmp: Path, run: Path):
     import run_experiments as rx
     folder = next(p for p in (tmp / "exports").glob(f"GTV+smoothing_S500_mu{rx.MU['gtv']:g}_c20_*") if p.is_dir())
     zp = folder.with_suffix(".zip")
-    check(code == 0 and zp.exists() and "Table 3 check: MATCH" in out,
-          f"{folder.name} and its zip (mu read from the run's manifest); Table 3 check MATCH")
+    check(code == 0 and zp.exists() and "Table tab:regions check: MATCH" in out,
+          f"{folder.name} and its zip (mu read from the run's manifest); Table tab:regions check MATCH")
     names = zipfile.ZipFile(zp).namelist()
     check(any(n.endswith("regions.gpkg") for n in names) and any(n.endswith("README.md") for n in names),
           "the zip holds the GeoPackage and the README")
@@ -181,7 +181,7 @@ def check_export(tmp: Path, run: Path):
     t3 = pd.read_csv(run / "match" / "table.csv")
     t3 = t3[t3.kind == "region"]
     check(sorted(summ.n_points) == sorted(t3.n) and len(list((folder / "components").glob("*.csv"))) == len(summ)
-          and len(pts) + len(layers["selected_not_in_component"]) == 500, "counts agree with Table 3 and the 500 points")
+          and len(pts) + len(layers["selected_not_in_component"]) == 500, "counts agree with Table tab:regions and the 500 points")
 
 
 def check_analyses(tmp: Path, run: Path):
@@ -191,9 +191,11 @@ def check_analyses(tmp: Path, run: Path):
     import trial_tests
     out = trial_tests.run(run)
     t = out["table"]
-    check(len(t) == 18 and (t.n == 2).all() and int(t.p_raw.notna().sum()) == 15
-          and all((run / "tests" / f).exists() for f in ("trial_tests.csv", "trial_values.csv", "tab_trial_tests.tex")),
-          "trial_tests: six groups for K = 20, 10 and all (the test run has 2 trials); five tests each")
+    check(len(t) == 18 and (t.n == 2).all() and int(t.p_raw.notna().sum()) == 15 and len(out["smoothing"]) == 3
+          and all((run / "tests" / f).exists() for f in ("trial_tests.csv", "smoothing_tests.csv", "trial_values.csv",
+                                                         "tab_trial_tests.tex")),
+          "trial_tests: six groups for K = 20, 10 and all (the test run has 2 trials); five tests each; smoothing's "
+          "gain per search")
     out = perf.run(run, tmp / "data" / "dataset_FL.parquet")
     ls = out["label_shift"]["table"]
     check(out["accuracy_check"] == 0 and set(ls.metric) == {"acc", "recall", "specificity"} and len(out["class_share"]) == 6
@@ -207,7 +209,8 @@ def check_analyses(tmp: Path, run: Path):
     code, _ = quiet(make_paper.main, ["--run", str(run), "--only", "tables", "--paper", str(tmp / "no_paper.tex")])
     tab = (run / "paper" / "tables" / "tab_perf.tex")
     check(code == 0 and tab.exists() and tab.read_text().splitlines()[4].startswith("Weakest & ")
-          and len(tab.read_text().splitlines()) == 12, "make_paper.py writes Table tab:perf once perf has run")
+          and len(tab.read_text().splitlines()) == 12 and (run / "paper" / "tables" / "tab_trialtests.tex").exists(),
+          "make_paper.py writes Tables tab:perf and tab:trialtests once perf and trial_tests have run")
     # The synthetic regions (three 40-point cells each) are larger than any connected piece of the synthetic pools,
     # so the full run stops; the draws are checked on the first 15 points' worth of each region instead.
     try:
@@ -224,7 +227,7 @@ def check_analyses(tmp: Path, run: Path):
     n_regions = len(S["members"])
     check(stopped and san["check"]["ok"] and len(table) == 4 * (n_regions + 1) and len(null) == 2 * 4 * (n_regions + 1)
           and (null[null.component >= 0]["size"] == 15).all() and "tabular" in region_tests.latex(table),
-          f"region_tests: the scorer reproduces Table 3; {n_regions} regions and the pooled row x 2 pools x 2 metrics; "
+          f"region_tests: the scorer reproduces Table tab:regions; {n_regions} regions and the pooled row x 2 pools x 2 metrics; "
           f"a region larger than every piece of a pool stops the run")
 
 

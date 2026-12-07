@@ -6,7 +6,7 @@
 2. label_shift on a hand-made cell with known answers: pooled and per-tile recall and specificity; a tile without
    flood points in one zone is skipped for recall only, one without non-flood points for specificity only; the
    accuracy row is shift.py's; Holm over the two metrics.
-3. The LaTeX table in the layout of the paper's Table 1 (one row per metric).
+3. The LaTeX table in the layout of Table tab:shift (one row per metric).
 4. class_share from stored masks, and runtime from result.json files.
 5. by_strength on a hand-made cell with known answers: the four quarters by pooled ID accuracy (numpy.array_split,
    weakest first), each quarter's per-tile ID, OOD and Delta, the share of its models worse on Zone A, Holm over the
@@ -126,7 +126,7 @@ def check_latex(table):
     check(tex[0] == r"\begin{tabular}{@{}lcccc@{}}" and r"\multicolumn{3}{c}{\textbf{Per tile}}" in tex[2]
           and tex[6].startswith("Recall & 0.") and tex[7].startswith("Specificity & ") and tex[6].count("&") == 4
           and len(tex) == 10 and "$-$0." in tex[7] and tex[6].rstrip().endswith("] \\\\"),
-          "the paper's Table 1 layout: one row per metric (pooled Delta; per tile ID, OOD, Delta [CI]), $-$ for a negative Delta")
+          "Table tab:shift's layout: one row per metric (pooled Delta; per tile ID, OOD, Delta [CI]), $-$ for a negative Delta")
 
 
 def check_share_and_runtime():

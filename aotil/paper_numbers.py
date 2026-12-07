@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Every table and number of the paper's Experiments, Analysis and Appendix, from one run folder of
-run_experiments.py (no torch, no new computation beyond arithmetic on the stored results). make_paper.py calls it.
+"""Every table and number of the paper, from one run folder of run_experiments.py and the after-run modules
+(aotil/perf.py, trial_tests.py, region_tests.py): no torch, no new computation beyond counts and arithmetic on the
+stored results. make_paper.py calls it.
 
-  load(run)        the stage outputs of a run folder (a missing stage reads as None)
-  tables(R)        Table tab:shift, tab:search, tab:regions and tab:models: the paper's tabular blocks, exactly in its
-                   format (leading zeros, $-$ signs, \\quad + smoothing rows, # Comps cells like 7 (383)), and the
-                   same rows as plain text for the terminal
-  numbers(R)       every number the prose states, by paragraph, as the paper prints it, each with the phrase the
-                   paper should contain (checked by paper_check)
+  load(run)        the stage outputs of a run folder (a missing one reads as None)
+  tables(R)        Tables tab:shift, tab:search, tab:regions, tab:perf, tab:models, tab:trialtests and
+                   tab:regiontests: the paper's tabular blocks, exactly in its format (leading zeros, $-$ signs,
+                   \\quad + smoothing rows, # Comps cells like 7 (383)), and the same rows as plain text for the
+                   terminal
+  numbers(R)       every number the paper states, by paragraph in the paper's order, as the paper prints it, each with
+                   the phrase the paper should contain (checked by paper_check); a statement without a number is
+                   checked the same way, and its phrase is marked when it does not hold on the run
   run_mu(R)        the mu of each search's main results, read from the run's manifest (one mu per loss)
   mu_sweep(R)      the mu sweep table at S = 500 (loss x mu, alone and + smoothing), the data of the trade-off figure
   mu_choice(R)     the rule that chose mu, applied to this run's own mu sweep (mu_select.choose)
@@ -17,6 +20,7 @@ run_experiments.py (no torch, no new computation beyond arithmetic on the stored
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -49,9 +53,9 @@ MODEL_ROWS = [
     ("xgb", "XGBoost", r"learning rate $\in\{0.01,0.03,0.1,0.5\}$ $\times$ trees $\in\{3,10,50,300\}$ $\times$ "
                        r"maximum depth $\in\{1,3,8\}$, histogram tree method"),
     ("lr", "Logistic regression", r"inverse regularization strength $C\in\{0.001,0.01,0.1,1,100\}$ $\times$ "
-                                  r"iterations $\in\{1,2,3,5,100\}$ $\times$ class weights "
+                                  r"maximum iterations $\in\{1,2,3,5,100\}$ $\times$ class weights "
                                   r"$\in\{\text{none},\text{balanced}\}$"),
-    ("mlp", "Multilayer perceptron", r"hidden layers $\in\{(2),(8),(16),(32),(64,32)\}$ $\times$ epochs "
+    ("mlp", "Multilayer perceptron", r"hidden layers $\in\{(2),(8),(16),(32),(64,32)\}$ $\times$ maximum epochs "
                                      r"$\in\{3,20,200\}$ $\times$ learning rate $\in\{10^{-4},10^{-3},10^{-2}\}$"),
     ("nb", "Gaussian naive Bayes", r"variance smoothing $\in\{10^{-9},10^{-5},10^{-4},10^{-3},0.003,0.01,0.03,"
                                    r"\allowbreak 0.1,0.2,0.3,0.5,1,2,3,10\}$ $\times$ class priors "
@@ -61,6 +65,11 @@ NLCD_NAMES = {11: "open water", 21: "developed open space", 22: "low-intensity d
               23: "medium-intensity developed", 24: "high-intensity developed", 31: "barren land",
               41: "deciduous forest", 42: "evergreen forest", 43: "mixed forest", 52: "shrub and scrub",
               71: "grassland", 81: "pasture and hay", 82: "crops", 90: "woody wetland", 95: "herbaceous wetland"}
+SETS = ("Train", "ID test", "OOD")
+FEATURE_NAMES = dict(landcover="land cover", soil_floodfreq="soil flood frequency", soil_fluvclass="fluvial class",
+                     slope="slope", elev_sd_r300="terrain variability", hand="height above the nearest drainage",
+                     wetindexcat="topographic wetness", log10_dist_river="distance to the nearest river",
+                     log10_dist_coast="distance to the coast")
 NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine",
                 10: "ten", 11: "eleven", 12: "twelve"}
 
@@ -81,11 +90,6 @@ def share(x, nd=2):
     return f"{x:.{nd}f}"
 
 
-def signed_prose(x, nd=2):
-    """'$-0.97$' inside math, as the prose writes negative correlations."""
-    return f"${x:.{nd}f}$" if x < 0 else f"{x:.{nd}f}"
-
-
 def pct(x, nd=0):
     return f"{100 * x:.{nd}f}\\%"
 
@@ -98,9 +102,31 @@ def thousands(n: int) -> str:
     return f"{int(n):,}"
 
 
-def tex_thousands(n: int) -> str:
-    """10,000 -> 10{,}000 as the paper writes numbers in math mode."""
-    return f"{int(n):,}".replace(",", "{,}")
+def cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def series(words: list[str]) -> str:
+    """a; a and b; a, b, and c."""
+    return " and ".join(words) if len(words) <= 2 else ", ".join(words[:-1]) + ", and " + words[-1]
+
+
+def p_text(p: float) -> str:
+    """A p-value as the prose writes it: $p<0.001$, else $p=0.012$."""
+    return "$p<0.001$" if p < 0.001 else f"$p={p:.3f}$"
+
+
+def pow10(x: float) -> str:
+    """1e-06 -> 10^{-6}, 100 -> 10^{2}, 1 -> 1, as the appendix writes the search ranges."""
+    if x == 1:
+        return "1"
+    e = round(math.log10(x))
+    return f"10^{{{e}}}" if np.isclose(10.0 ** e, x) else f"{x:g}"
+
+
+def minor(version: str) -> str:
+    """3.12.2 -> 3.12."""
+    return ".".join(str(version).split(".")[:2])
 
 
 # ------------------------------------------------------------------ loading
@@ -115,10 +141,20 @@ def load(run: Path) -> dict:
     def csv(p):
         p = run / p
         return pd.read_csv(p) if p.exists() else None
-    R = dict(run=run, manifest=js("manifest.json"), zoo=js("zoo/zoo.json"), data=js("data/data.json"),
-             shift=js("shift/summary.json"), per_tile=csv("shift/per_tile.csv"), subsets=csv("smooth/subsets.csv"),
-             components=csv("regions/components.csv"), match=csv("match/table.csv"),
-             match_summary=js("match/summary.json"), perf_strength=csv("perf/by_model_strength.csv"))
+
+    def pq(p):
+        p = run / p
+        return pd.read_parquet(p) if p.exists() else None
+    R = dict(run=run, manifest=js("manifest.json"), zoo=js("zoo/zoo.json"), models=csv("zoo/FL_band_AE_s0_models.csv"),
+             data=js("data/data.json"), figure1=pq("data/figure1.parquet"),
+             variogram_summary=js("data/variogram/summary.json"), shift=js("shift/summary.json"),
+             per_tile=csv("shift/per_tile.csv"), subsets=csv("smooth/subsets.csv"),
+             components=csv("regions/components.csv"), region_points=pq("regions/points.parquet"),
+             match=csv("match/table.csv"), match_summary=js("match/summary.json"),
+             perf_strength=csv("perf/by_model_strength.csv"), runtime=csv("perf/runtime.csv"),
+             trial_tests=csv("tests/trial_tests.csv"), trial_summary=js("tests/summary.json"),
+             smoothing_tests=csv("tests/smoothing_tests.csv"), region_tests=csv("region_tests/region_tests.csv"),
+             region_tests_summary=js("region_tests/summary.json"))
     if R["subsets"] is not None:
         R["subsets"]["smoothing"] = R["subsets"].smoothing.astype(bool)
     return R
@@ -169,33 +205,29 @@ def budget_grid(R) -> pd.DataFrame | None:
 
 # ------------------------------------------------------------------ tables
 def table_shift(R):
+    """Table tab:shift: per metric, the pooled Delta, then per tile the ID value, the OOD value and Delta with its
+    95% t-interval over the test tiles (mean over all models)."""
     s = R["shift"]["metrics"]
-    names = dict(acc="accuracy", auc="AUROC", f1="F1")
-    head = ["Metric", "Pooled", "Per tile"]
+    names = dict(acc="Accuracy", auc="AUROC", f1="F1")
     tex_rows, txt_rows = [], []
-    for k, m in enumerate(("acc", "auc", "f1")):
+    for m in ("acc", "auc", "f1"):
         r = s[m]
-        nm = names[m]
-        cap = nm[0].upper() + nm[1:]
-        for label, pooled, tile, ci, is_gap in [
-                (f"ID {nm}", r["pooled_id"], r["tile_id"], r["ci_id"], False),
-                (f"OOD {nm}", r["pooled_ood"], r["tile_ood"], r["ci_ood"], False),
-                (f"$\\Delta$ {cap}", r["pooled_delta"], r["tile_delta"], r["ci_delta"], True)]:
-            f = (lambda x, t=True: gap(x, 3, t)) if is_gap else (lambda x, t=True: share(x, 3))
-            tex_rows.append(f"{label} & {f(pooled)} & {f(tile)} [{f(ci[0])}, {f(ci[1])}] \\\\")
-            txt_rows.append([label.replace("$\\Delta$", "Delta"), f(pooled, False),
-                             f"{f(tile, False)} [{f(ci[0], False)}, {f(ci[1], False)}]"])
-        if k < 2:
-            tex_rows.append(r"\midrule")
-            txt_rows.append(None)
-    tex = "\n".join([r"\begin{tabular}{@{}lcc@{}}", r"\toprule",
-                     r"\textbf{Metric} & \textbf{Pooled} & \textbf{Per tile} \\", r"\midrule", *tex_rows,
-                     r"\bottomrule", r"\end{tabular}"])
+        tex_rows.append(f"{names[m]} & {gap(r['pooled_delta'])} & {share(r['tile_id'], 3)} & {share(r['tile_ood'], 3)} & "
+                        f"{gap(r['tile_delta'])} [{gap(r['ci_delta'][0])}, {gap(r['ci_delta'][1])}] \\\\")
+        txt_rows.append([names[m], gap(r["pooled_delta"], 3, False), share(r["tile_id"], 3), share(r["tile_ood"], 3),
+                         f"{gap(r['tile_delta'], 3, False)} [{gap(r['ci_delta'][0], 3, False)}, "
+                         f"{gap(r['ci_delta'][1], 3, False)}]"])
+    tex = "\n".join([r"\begin{tabular}{@{}lcccc@{}}", r"\toprule",
+                     r" & \textbf{Pooled} & \multicolumn{3}{c}{\textbf{Per tile}} \\",
+                     r"\cmidrule(lr){2-2}\cmidrule(l){3-5}",
+                     r"\textbf{Metric} & $\boldsymbol{\Delta}$ & \textbf{ID} & \textbf{OOD} & $\boldsymbol{\Delta}$ "
+                     r"\textbf{[95\% CI]} \\", r"\midrule", *tex_rows, r"\bottomrule", r"\end{tabular}"])
     return dict(name="tab_shift", label="tab:shift",
-                title=f"Table 1 (tab:shift): shift from Zone AE (ID) to Zone A (OOD), mean over all "
+                title=f"Table tab:shift: shift from Zone AE (ID) to Zone A (OOD), mean over all "
                       f"{R['shift']['n_models']} models; per tile: mean over {s['acc']['n_tiles']} test tiles "
-                      f"({s['auc']['n_tiles']} for AUROC) with 95% t-intervals",
-                head=head, rows=txt_rows, tex=tex)
+                      f"({s['auc']['n_tiles']} for AUROC), Delta with its 95% t-interval",
+                head=["Metric", "Pooled Delta", "ID (tile)", "OOD (tile)", "Delta [95% CI] (tile)"], rows=txt_rows,
+                tex=tex)
 
 
 def table_search(R):
@@ -217,7 +249,7 @@ def table_search(R):
     tex = "\n".join([r"\begin{tabular}{@{}lccc@{}}", r"\toprule", head, r"\midrule", *tex_rows,
                      r"\bottomrule", r"\end{tabular}"])
     return dict(name="tab_search", label="tab:search",
-                title=f"Table 2 (tab:search): subset search at S = {REPORTED_S} (Laplacian mu = "
+                title=f"Table tab:search: subset search at S = {REPORTED_S} (Laplacian mu = "
                       f"{run_mu(R)['Laplacian']:g}, GTV mu = {run_mu(R)['GTV']:g}); corr_te on the "
                       f"{R['shift']['n_test_models']} test models; # Comps = components of >= {C_MIN} points (points "
                       f"they hold)", head=["Points", "corr_te [95% CI]", "# Comps", "Purity"], rows=txt_rows, tex=tex)
@@ -249,7 +281,7 @@ def table_regions(R):
                      r"\midrule", *tex_rows, r"\bottomrule", r"\end{tabular}"])
     s = R["match_summary"]
     return dict(name="tab_regions", label="tab:regions",
-                title=f"Table 3 (tab:regions): matched inputs of the regions of GTV + smoothing at S = {REPORTED_S}, "
+                title=f"Table tab:regions: matched inputs of the regions of GTV + smoothing at S = {REPORTED_S}, "
                       f"mu = {run_mu(R)['GTV']:g} (caliper eps = {s['eps']:.2f} on q = {s['q']} features, at most {s['max_matches']} matches)",
                 head=["Region", "# Points", "Unmatched", "eta"], rows=txt_rows, tex=tex)
 
@@ -290,7 +322,7 @@ def table_models(R):
         txt_rows.append([name, str(f["settings"]), str(f["models"])])
     tex_rows += [r"\midrule", f"Total & & {R['zoo']['settings']} & {R['zoo']['kept']} \\\\"]
     txt_rows += [None, ["Total", str(R["zoo"]["settings"]), str(R["zoo"]["kept"])]]
-    tex = "\n".join([r"\begin{tabular}{@{}lp{0.6\textwidth}rr@{}}", r"\toprule",
+    tex = "\n".join([r"\begin{tabular}{@{}lp{0.56\textwidth}rr@{}}", r"\toprule",
                      r"\textbf{Family} & \textbf{Grid} & \textbf{Settings} & \textbf{Models} \\", r"\midrule",
                      *tex_rows, r"\bottomrule", r"\end{tabular}"])
     return dict(name="tab_models", label="tab:models",
@@ -310,6 +342,10 @@ def tables(R) -> list[dict]:
         out.append(table_perf(R))
     if R["zoo"] is not None:
         out.append(table_models(R))
+    if R.get("trial_tests") is not None and R.get("trial_summary"):
+        out.append(table_trialtests(R))
+    if R.get("region_tests") is not None and R.get("region_tests_summary"):
+        out.append(table_regiontests(R))
     return out
 
 
@@ -329,6 +365,44 @@ def render(table: dict) -> str:
 
 
 # ------------------------------------------------------------------ the mu sweep
+def table_trialtests(R):
+    """Table tab:trialtests from tests/trial_tests.csv (aotil/trial_tests.py, in its layout): the K best trials of
+    each search, purity and corr_te as median [interquartile range], the Holm p of the purity tests."""
+    import trial_tests
+    k = int(R["trial_summary"]["k"])
+    t = R["trial_tests"]
+    t = t[t.k.astype(str) == str(k)].assign(smoothing=lambda x: x.smoothing.astype(bool))
+    rows = [[f"{x.search}{' + smoothing' if x.smoothing else ''}",
+             f"{x.purity_median:.2f} [{x.purity_q1:.2f}, {x.purity_q3:.2f}]",
+             f"{x.r_te_median:+.2f} [{x.r_te_q1:+.2f}, {x.r_te_q3:+.2f}]",
+             "--" if pd.isna(x.p_holm) else f"{x.p_holm:.1e}"] for x in t.itertuples()]
+    return dict(name="tab_trialtests", label="tab:trialtests",
+                title=f"Table tab:trialtests: the {k} best trials of each search at S = {REPORTED_S}, median "
+                      f"[interquartile range]; p: GTV + smoothing has the higher purity (Holm)",
+                head=["Points", "Purity", "corr_te", "p (Holm)"], rows=rows, tex=trial_tests.latex(t))
+
+
+def table_regiontests(R):
+    """Table tab:regiontests from region_tests/region_tests.csv (aotil/region_tests.py, in its layout)."""
+    import region_tests
+    t = R["region_tests"]
+    rows = []
+    for metric in region_tests.METRICS:
+        g = t[t.metric == metric]
+        a, e = (g[g.pool == pool].reset_index(drop=True) for pool in region_tests.POOLS)
+        rows.append(None)
+        for (_, x), (_, y) in zip(a.iterrows(), e.iterrows()):
+            px, py = (x.p_raw, y.p_raw) if x.kind == "pooled" else (x.p_holm, y.p_holm)
+            rows.append([f"{metric}: {x.region}", f"{x.observed:.2f}",
+                         f"{x.null_median:.2f} [{x.null_lo:.2f}, {x.null_hi:.2f}]", f"{px:.3f}",
+                         f"{y.null_median:.2f} [{y.null_lo:.2f}, {y.null_hi:.2f}]", f"{py:.3f}"])
+    return dict(name="tab_regiontests", label="tab:regiontests",
+                title=f"Table tab:regiontests: each region against {int(R['region_tests_summary']['draws']):,} random "
+                      f"regions of the same size (p: Holm across the regions; none for All regions)",
+                head=["Region", "Observed", f"{region_tests.POOLS[0]}: median [95%]", "p",
+                      f"{region_tests.POOLS[1]}: median [95%]", "p"], rows=rows[1:], tex=region_tests.latex(t))
+
+
 def mu_sweep(R) -> dict | None:
     """The mu sweep at S = 500: one row per (loss, mu, smoothing) and the OODSelect reference rows. The rows with
     smoothing are what the figure fig_tradeoff draws (as purity - r_val against mu)."""
@@ -362,196 +436,466 @@ def mu_choice(R) -> dict | None:
 
 # ------------------------------------------------------------------ numbers
 def numbers(R) -> list[tuple[str, list[dict]]]:
-    """(paragraph, items); item = dict(label, value, phrase): value as the paper prints it, phrase the text the
-    paper should contain with this value (None: nothing to check)."""
+    """(paragraph, items) in the paper's order; item = dict(label, value, phrase): value as the paper prints it,
+    phrase the text the paper should contain with this value (None: nothing to check). A statement the paper makes
+    without a number (a claim) has the phrase only when it holds on this run; when it does not, the phrase is marked
+    "[does not hold on this run]", so that the paper check fails."""
     secs = []
 
     def item(label, value, phrase=None, raw=None):
         return dict(label=label, value=value, phrase=phrase, raw=raw)
-    z, d, s = R["zoo"], R["data"], R["shift"]
-    gtv_sm = pick(R, "GTV", REPORTED_S, True)
-    ood = pick(R, "OODSelect", REPORTED_S, False)
-    reg = region_rows(R) if R["match"] is not None else None
-    pooled = R["match"][R["match"].kind == "pooled"].iloc[0] if R["match"] is not None else None
 
-    if z and s and gtv_sm is not None and ood is not None and pooled is not None:
-        a = s["metrics"]["acc"]
-        secs.append(("Introduction", [
-            item("models", str(z["kept"]), f"We train {z['kept']} tabular models"),
-            item("per-tile accuracy loss on Zone A", gap(a["tile_delta"], 3, False),
-                 f"models lose {gap(a['tile_delta'], 3, False)} accuracy on Zone A"),
-            item("corr on all Zone A", share(s["corr_te_all"]), f"a correlation of {share(s['corr_te_all'])}"),
-            item("OODSelect corr_te", f"{ood.r_te:.2f}", f"inverts to ${ood.r_te:.2f}$"),
-            item("OODSelect components (>= 20 points)", str(int(ood.components)),
-                 "none of its points form a region of at least 20 points" if int(ood.components) == 0 else None),
-            item("GTV + smoothing: points in regions, regions", f"{int(gtv_sm.comp_points)} of {REPORTED_S}, "
-                 f"{int(gtv_sm.components)}",
-                 f"places {int(gtv_sm.comp_points)} of its {REPORTED_S} points in {word(gtv_sm.components)} such regions"),
-            item("GTV + smoothing corr_te", f"{gtv_sm.r_te:.2f}", f"the correlation still inverts to ${gtv_sm.r_te:.2f}$"),
-            item("regions' label disagreement", pct(pooled.eta), f"disagree with their matches {pct(pooled.eta)} of the time"),
+    def claim(label, ok, text):
+        return item(label, "holds" if ok else "DOES NOT HOLD", text if ok else f"[does not hold on this run] {text}")
+    z, d, s, man = R["zoo"], R["data"], R["shift"], R.get("manifest") or {}
+    st = man.get("settings") or {}
+    mu = run_mu(R) if st.get("mu") is not None else None
+    rows = {(n, sm): pick(R, n, REPORTED_S, sm) for n in SEARCHES for sm in (False, True)} \
+        if R["subsets"] is not None and mu else {}
+    have = bool(rows) and all(v is not None for v in rows.values())
+    ood, osm = rows.get(("OODSelect", False)), rows.get(("OODSelect", True))
+    lap = rows.get(("Laplacian", False))
+    gtv, gsm = rows.get(("GTV", False)), rows.get(("GTV", True))
+    match = R["match"]
+    reg = region_rows(R) if match is not None else None
+    kind = (lambda k: match[match.kind == k].iloc[0]) if match is not None else None
+    pooled, base, other = (kind(k) for k in ("pooled", "baseline", "other")) if match is not None else (None,) * 3
+    tt = trial_numbers(R)
+    rt = region_test_numbers(R)
+    S, m = REPORTED_S, n_ood(R)
+
+    # ---------------------------------------------------------------- Abstract and Introduction
+    if z and have and reg is not None:
+        secs.append(("Abstract and Introduction", [
+            item("models, regions", f"{z['kept']}, {len(reg)}",
+                 f"Across {z['kept']} tabular models in Florida, our method finds {word(len(reg))} coherent regions"),
+            item("the regions' label disagreement (pooled eta)", pct(pooled.eta),
+                 f"their labels disagree with similar Zone AE points {pct(pooled.eta)} of the time"),
+            item("models", str(z["kept"]), f"We train {z['kept']} tabular models on Zone AE"),
+            claim("OODSelect inverts and forms no component", ood.r_te < 0 and int(ood.components) == 0,
+                  "OODSelect finds a subset where it inverts, but its points form no region"),
+            item("GTV + smoothing: points in regions of the S, regions (it inverts)",
+                 f"{int(gsm.comp_points)} of {S}, {int(gsm.components)}",
+                 f"Graph total variation followed by smoothing places {int(gsm.comp_points)} of its {S} points in "
+                 f"{word(gsm.components)} regions where it still inverts" if gsm.r_te < 0 else
+                 "[does not hold on this run] GTV + smoothing inverts"),
+            claim("the regions' eta is above the Zone AE baseline's", pooled.eta > base.eta,
+                  "yet their labels disagree with their matches more often than between Zone AE points"),
         ]))
+
+    # ---------------------------------------------------------------- Experiments
     if d and z:
-        sets = d["sets"]
-        v = d["variogram"]
-        above = v["above_50km"]
-        t50, t110 = d["tiles"]["50km"], d["tiles"]["110km"]
-        secs.append(("Data Construction: Sampling, Split, Data statistics, Figure 1", [
-            item("points", thousands(d["points"]), f"which leaves {thousands(d['points'])} points"),
-            item("points by zone and label", ", ".join(f"{k} {v_:,}" for k, v_ in d["points_by_zone_label"].items())),
-            item("median variogram range", f"{v['median_km']:.0f} km", f"({v['median_km']:.0f} km)"),
-            item("features correlated beyond 50 km", ", ".join(f"{k} {x:.1f} km" for k, x in above.items()),
-                 f"over {min(above.values()):.0f} to {max(above.values()):.0f} km" if above else None),
-            item("110 km tiles: test tiles", str(t110["test_tiles"]),
-                 f"110 km tiles would leave only {t110['test_tiles']} test tiles"),
-            item("50 km tiles: tiles, test tiles", f"{t50['tiles']}, {t50['test_tiles']}",
-                 f"This leaves {t50['test_tiles']} test tiles"),
-            item("training tiles holding Zone AE training points (all training tiles)",
-                 f"{z['train_tiles_with_points']} ({z['train_tiles']})",
-                 f"Zone AE points of {z['train_tiles_with_points']} training tiles"),
-            item("model inputs", str(z["n_inputs"]), f"which gives {z['n_inputs']} model inputs"),
-            item("training / ID test / OOD points", f"{z['n_train']:,} / {z['n_id']:,} / {z['n_ood']:,}",
-                 f"The training set holds {z['n_train']:,} Zone AE points, the ID test set {z['n_id']:,}, and the "
-                 f"OOD set holds {z['n_ood']:,} Zone A points"),
-            item("flood shares (train, ID, OOD)", ", ".join(share(sets[k]["flood_share"]) for k in ("Train", "ID test", "OOD")),
-                 "with flood shares of " + ", ".join(share(sets[k]["flood_share"]) for k in ("Train", "ID test")) +
-                 f", and {share(sets['OOD']['flood_share'])}"),
-            item("missing: soil flood frequency, fluvial class",
-                 f"{100 * d['missing_share']['soil_floodfreq']:.1f}%, {100 * d['missing_share']['soil_fluvclass']:.1f}%",
-                 f"Soil flood frequency is missing for {100 * d['missing_share']['soil_floodfreq']:.1f}\\% of points and "
-                 f"fluvial class for {100 * d['missing_share']['soil_fluvclass']:.1f}\\%"),
-            item("Figure 1: the seven most common land cover classes",
-                 ", ".join(f"{c} {NLCD_NAMES.get(c, '?')}" for c in d["landcover_top7"]),
-                 ", ".join(f"{c} {NLCD_NAMES.get(c, '?')}" for c in d["landcover_top7"][:6]) +
-                 f", and {d['landcover_top7'][6]} {NLCD_NAMES.get(d['landcover_top7'][6], '?')}"),
-            item("50 km grid reproduces the dataset's tile_50km", str(d["grid_50km_reproduces_tile_50km"])),
-        ]))
-    if s:
-        lo, hi = s["tile_flood_share_range"]
-        secs.append(("Metrics", [
-            item("flood share within a tile (min, max over test tiles and both sets)", f"{lo:.2f} to {hi:.2f}",
-                 f"ranges from {lo:.2f} to {hi:.2f}"),
-            item("AUROC tiles", f"{s['metrics']['auc']['n_tiles']} of {s['metrics']['acc']['n_tiles']}",
-                 f"covers {s['metrics']['auc']['n_tiles']} of the {s['metrics']['acc']['n_tiles']} tiles"),
-        ]))
-    if d and s and R["subsets"] is not None:
-        m = n_ood(R)
-        bn = budget_numbers(R)
-        it = [item("S = 500 as a share of the OOD points", f"{100 * REPORTED_S / m:.1f}%",
-                   f"which is {100 * REPORTED_S / m:.1f}\\% of the OOD points")]
-        if bn:
-            it.append(item("largest budget at which all three searches invert (r_te < -0.3)", bn["largest_all_invert"],
-                           f"holds up to $S={tex_thousands(bn['largest_all_invert'])}$" if bn["largest_all_invert"] else None))
-        secs.append(("Budget penalty", it))
-        secs.append(("Graph", [
-            item("median distance to the 10th nearest neighbour (Zone A test points)", f"{d['median_10nn_km']:.2f} km",
-                 f"is {d['median_10nn_km']:.2f} km"),
-            item("random-subset purity S/m at S = 500", share(REPORTED_S / m), f"which is {share(REPORTED_S / m)} at $S=500$"),
-        ]))
-    if z:
-        secs.append(("Models", [
-            item("N", str(z["kept"]), f"The $N={z['kept']}$ models"),
-            item("selection / validation / test models", f"{z['n_selection']} / {z['n_validation']} / {z['n_test']}",
-                 f"into {z['n_selection']} selection, {z['n_validation']} validation, and {z['n_test']} test models"),
-        ]))
+        sets, v, t50 = d["sets"], d["variogram"], d["tiles"]["50km"]
+        it = [item("points kept", thousands(d["points"]), f"which leaves {thousands(d['points'])} points"),
+              item("points by zone and label", ", ".join(f"{k} {n:,}" for k, n in d["points_by_zone_label"].items())),
+              item("50 km tiles", str(t50["tiles"]), f"a width that gives about 100 tiles ({t50['tiles']})"),
+              item("median variogram range (km)", f"{v['median_km']:.0f}", f"({v['median_km']:.0f} km, Appendix"),
+              claim("50 km is almost twice the median range (1.5 to 2 times)", 1.5 <= 50 / v["median_km"] < 2,
+                    "is almost twice the median distance over which a feature stays spatially correlated"),
+              item("test tiles", str(t50["test_tiles"]), f"which leaves {t50['test_tiles']} test tiles"),
+              item("model inputs", str(z["n_inputs"]), f"creates {z['n_inputs']} total features"),
+              item("training / ID test / OOD points and flood shares",
+                   f"{z['n_train']:,} / {z['n_id']:,} / {z['n_ood']:,}; " + ", ".join(
+                       share(sets[k]["flood_share"]) for k in SETS),
+                   f"The training, ID test, and OOD sets hold {z['n_train']:,}, {z['n_id']:,}, and {z['n_ood']:,} "
+                   f"points, with flood shares of {share(sets['Train']['flood_share'])}, "
+                   f"{share(sets['ID test']['flood_share'])}, and {share(sets['OOD']['flood_share'])}")]
+        fs = set_stats(R)
+        if fs:
+            co, dev = fs["coast_km"], fs["developed"]
+            it += [claim("the training set holds more developed land (NLCD 21-24) than either test set",
+                         dev["Train"] > max(dev["ID test"], dev["OOD"]), "The training set holds more developed land"),
+                   item("developed land share (Train, ID test, OOD)", ", ".join(f"{dev[k]:.3f}" for k in SETS)),
+                   item("median distance to the coast (ID test, OOD; Train), km",
+                        f"{co['ID test']:.1f}, {co['OOD']:.1f}; {co['Train']:.1f}",
+                        f"with median distances to the coast of {co['ID test']:.0f} and {co['OOD']:.0f} km against "
+                        f"{co['Train']:.0f} km" if min(co["ID test"], co["OOD"]) > co["Train"] else
+                        "[does not hold on this run] both test sets lie farther inland"),
+                   item("points with a missing value (three sets)", f"{100 * fs['any_missing']:.2f}%",
+                        f"the {100 * fs['any_missing']:.1f}\\% of points with a missing value")]
+        top = d["landcover_top7"]
+        dev7 = [c for c in top[5:] if 21 <= c <= 24]
+        it.append(item("Figure fig:data: the seven most common land cover classes",
+                       ", ".join(f"{c} {NLCD_NAMES.get(c, '?')}" for c in top),
+                       ", ".join(f"{NLCD_NAMES.get(c, '?')} ({c})" for c in top[:5])
+                       + f", and developed land ({top[5]} and {top[6]})" if len(dev7) == 2 else None))
+        secs.append(("Experiments: Data Construction (Sampling, Split, Data statistics, Figure fig:data)", it))
+    if d and z and s and mu and m:
+        it = [item("S as a share of the OOD points", f"{100 * S / m:.2f}%",
+                   f"We set $S={S}$, which is {100 * S / m:.1f}\\% of the OOD points"),
+              item("k of the KNN graph", str(st.get("knn")), f"among the other's $k={st.get('knn')}$ nearest neighbors"),
+              item("median distance to the 10th nearest neighbour (Zone A test points), km",
+                   f"{d['median_10nn_km']:.3f}", f"at a median distance of {d['median_10nn_km']:.2f} km"),
+              item("smallest component c", str(st.get("c")), f"to have at least $c={st.get('c')}$ points"),
+              item("random-subset purity S/m", f"{S / m:.4f}", f"which is {share(S / m)} at $S={S}$"),
+              item("mu grid", ", ".join(f"{x:g}" for x in st.get("mu_grid", [])),
+                   "we choose $\\mu$ from $\\{" + ", ".join(f"{x:g}" for x in st.get("mu_grid", [])) + "\\}$"),
+              item("mu (Laplacian, GTV)", f"{mu['Laplacian']:g}, {mu['GTV']:g}",
+                   f"This gives $\\mu={mu['Laplacian']:g}$ for the Laplacian and $\\mu={mu['GTV']:g}$ for GTV"),
+              item("N, model families", f"{z['kept']}, {len(z['families'])}",
+                   f"The $N={z['kept']}$ models come from {word(len(z['families']))} model families")]
+        if R.get("models") is not None:
+            a = R["models"].acc_id
+            it.append(item("range of pooled ID accuracy over the N models", f"{a.min():.4f} to {a.max():.4f}",
+                           f"to widen the range of ID accuracy ({a.min():.2f} to {a.max():.2f})"))
+        it.append(item("selection / validation / test models", f"{z['n_selection']} / {z['n_validation']} / {z['n_test']}",
+                       f"into {z['n_selection']} selection, {z['n_validation']} validation, and {z['n_test']} test "
+                       f"models"))
+        secs.append(("Experiments: Experiment Settings (Search, Purity, Regularization weight, Models)", it))
     if R["match_summary"]:
         ms = R["match_summary"]
-        secs.append(("Matching", [
-            item("caliper eps, q", f"{ms['eps']:.2f}, {ms['q']}", f"$\\epsilon={ms['eps']:.2f}$ on $q={ms['q']}$ features"),
-            item("Zone AE test points without a feature (not matched)", str(ms["pool_dropped"]),
-                 f"The {ms['pool_dropped']} Zone AE test points that lack a feature are not matched"),
+        secs.append(("Experiments: Region Analysis (Matching)", [
+            item("matches per point at most", str(ms["max_matches"]), f"up to the {ms['max_matches']} closest"),
+            item("Zone AE points without a match at the caliper", f"{100 - ms['caliper_pct']:g}%",
+                 f"so that {100 - ms['caliper_pct']:g}\\% of $\\pi_\\text{{AE}}$ points have no match"),
+            item("caliper eps, q", f"{ms['eps']:.4f}, {ms['q']}", f"$\\epsilon={ms['eps']:.2f}$ on $q={ms['q']}$ features"),
         ]))
+
+    # ---------------------------------------------------------------- Results
     if s:
         a, u, f = (s["metrics"][k] for k in ("acc", "auc", "f1"))
-        pb = s["palm_beach"]
-        worst = s["most_negative_acc_tiles"]
-        secs.append(("Results: Aggregation hides the shift", [
-            item("pooled Delta (accuracy, AUROC, F1)", ", ".join(gap(x["pooled_delta"], 3, False) for x in (a, u, f)),
-                 None),
-            item("all three pooled Delta negative", str(all(x["pooled_delta"] < 0 for x in (a, u, f))),
-                 "Pooled, all three shifts are negative" if all(x["pooled_delta"] < 0 for x in (a, u, f)) else None),
-            item("Palm Beach tile: share of Zone AE / Zone A test points", f"{pb['share_id']:.0%} / {pb['share_ood']:.0%}",
-                 f"holds {pb['share_id']:.0%}\\% of the Zone AE test points but only {pb['share_ood']:.0%}\\% of the "
-                 f"Zone A test points".replace("%\\%", "\\%")),
-            item("Palm Beach tile: models' accuracy on its Zone AE points (all models)", share(pb["acc_id"]),
-                 f"the models average {share(pb['acc_id'])} accuracy on its Zone AE points"),
-            item("Palm Beach tile: id, county, points ID / OOD, accuracy on its Zone A points",
-                 f"{pb['tile']}, {pb['county_fips']}, {pb['n_id']:,} / {pb['n_ood']:,}, {pb['acc_ood']:.3f}"),
-            item("tiles where models do worse on Zone A (accuracy, AUROC, F1)",
-                 f"{a['tiles_worse']}/{a['n_tiles']}, {u['tiles_worse']}/{u['n_tiles']}, {f['tiles_worse']}/{f['n_tiles']}",
-                 f"{a['tiles_worse']} of {a['n_tiles']} in accuracy, {u['tiles_worse']} of {u['n_tiles']} in AUROC, "
-                 f"and {f['tiles_worse']} of {f['n_tiles']} in F1"),
-            item("Wilcoxon p, Holm-adjusted (AUROC, F1, accuracy)",
-                 f"{u['holm_p']:.3f}, {f['holm_p']:.3f}, {a['holm_p']:.3f}",
-                 f"shift in AUROC ($p={u['holm_p']:.3f}$) and F1 ($p={f['holm_p']:.3f}$) at 95\\% confidence, but not "
-                 f"in accuracy ($p={a['holm_p']:.3f}$)"),
-            item("Wilcoxon p, raw (accuracy, AUROC, F1)", f"{a['wilcoxon_p']:.4f}, {u['wilcoxon_p']:.4f}, {f['wilcoxon_p']:.4f}"),
-            item("shift at 95% (Holm) in AUROC / F1 / accuracy",
-                 " / ".join("yes" if x["holm_p"] < 0.05 else "no" for x in (u, f, a))),
+        worse = [x["tiles_worse"] / x["n_tiles"] for x in (a, u, f)]
+        secs.append(("Results: Aggregation hides the shift (Table tab:shift)", [
+            item("pooled Delta (accuracy, AUROC, F1)", ", ".join(gap(x["pooled_delta"], 3, False) for x in (a, u, f))),
+            claim("all three pooled Delta are negative", all(x["pooled_delta"] < 0 for x in (a, u, f)),
+                  "the models seem to do slightly better on Zone A in all three metrics"),
+            item("share of tiles where the models do worse on Zone A (accuracy, AUROC, F1)",
+                 ", ".join(f"{x['tiles_worse']}/{x['n_tiles']} = {w:.3f}" for x, w in zip((a, u, f), worse)),
+                 f"they do worse on Zone A in {pct(min(worse))} to {pct(max(worse))} of the tiles"),
+            item("Wilcoxon p, Holm-adjusted (AUROC, F1, accuracy)", f"{u['holm_p']:.4f}, {f['holm_p']:.4f}, "
+                 f"{a['holm_p']:.4f}",
+                 f"significant in AUROC ($p={u['holm_p']:.3f}$) and F1 ($p={f['holm_p']:.3f}$), but not in accuracy"
+                 if max(u["holm_p"], f["holm_p"]) < 0.05 <= a["holm_p"] else
+                 "[does not hold on this run] the shift is significant in AUROC and F1 but not in accuracy"),
+            item("Wilcoxon p, raw (accuracy, AUROC, F1)", f"{a['wilcoxon_p']:.4f}, {u['wilcoxon_p']:.4f}, "
+                 f"{f['wilcoxon_p']:.4f}"),
+            item("Table tab:shift caption: tiles (AUROC tiles)", f"{a['n_tiles']} ({u['n_tiles']})",
+                 f"over the {a['n_tiles']} test tiles ({u['n_tiles']} for AUROC"),
             item("per-tile Delta intervals include zero (accuracy, AUROC, F1)",
                  ", ".join(str(x["ci_delta"][0] < 0 < x["ci_delta"][1]) for x in (a, u, f))),
-            item("most negative per-tile accuracy Delta (tile, county, Delta, flood share ID / OOD)",
-                 "; ".join(f"{w['tile']} {w['county']} {w['acc_delta']:+.2f} ({w['flood_id']:.2f} / {w['flood_ood']:.2f})"
-                           for w in worst)),
-            item("corr_te on all Zone A", sgn(s["corr_te_all"], 2, False), f"$\\text{{corr}}_\\text{{te}}=+{s['corr_te_all']:.2f}$"),
         ]))
-    if R["subsets"] is not None and s:
-        rows = []
-        o, lap, gtv = (pick(R, n) for n in SEARCHES)
-        osm = pick(R, "OODSelect", REPORTED_S, True)
-        if o is not None:
-            rows += [item("OODSelect corr_te", f"{o.r_te:.2f}", f"OODSelect finds an inversion of ${o.r_te:.2f}$"),
-                     item("OODSelect: test tiles touched", f"{int(o.tiles)} of {s['metrics']['acc']['n_tiles']}",
-                          f"spread across {int(o.tiles)} of the {s['metrics']['acc']['n_tiles']} test tiles"),
-                     item("OODSelect components", str(int(o.components)))]
-        if gtv_sm is not None and gtv is not None and lap is not None and osm is not None:
-            rows += [
-                item("GTV + smoothing corr_te [CI]", f"{gtv_sm.r_te:.2f} [{gtv_sm.ci_lo:.2f}, {gtv_sm.ci_hi:.2f}]",
-                     f"keeps an inversion of ${gtv_sm.r_te:.2f}$ [${gtv_sm.ci_lo:.2f}$, ${gtv_sm.ci_hi:.2f}$]"),
-                item("GTV + smoothing points in components, components, purity",
-                     f"{int(gtv_sm.comp_points)}, {int(gtv_sm.components)}, {share(gtv_sm.purity)}",
-                     f"places {int(gtv_sm.comp_points)} of the {REPORTED_S} points in {word(gtv_sm.components)} components, "
-                     f"with a purity of {share(gtv_sm.purity)}"),
-                item("GTV alone corr_te, points, components, purity",
-                     f"{gtv.r_te:.2f}, {int(gtv.comp_points)}, {int(gtv.components)}, {share(gtv.purity)}",
-                     f"GTV alone inverts more (${gtv.r_te:.2f}$) but holds {int(gtv.comp_points)} points in "
-                     f"{word(gtv.components)} components, with a purity of {share(gtv.purity)}"),
-                item("Laplacian corr_te, components, points, purity",
-                     f"{lap.r_te:.2f}, {int(lap.components)}, {int(lap.comp_points)}, {share(lap.purity)}",
-                     f"The Laplacian inverts more still (${lap.r_te:.2f}$), but its {word(lap.components)} components hold "
-                     f"only {int(lap.comp_points)} points, and its purity is {share(lap.purity)}"),
-                item("OODSelect + smoothing corr_te, points, purity",
-                     f"{osm.r_te:.2f}, {int(osm.comp_points)}, {share(osm.purity)}",
-                     f"with an inversion of ${osm.r_te:.2f}$, but its components hold only {int(osm.comp_points)} points, "
-                     f"and its purity is {share(osm.purity)}"),
-                item("GTV + smoothing: test tiles touched", str(int(gtv_sm.tiles))),
-                item("ties at the cut of GTV + smoothing (stable sort)", str(int(gtv_sm.ties_at_cut))),
-            ]
-        if rows:
-            secs.append(("Results: OODSelect inverts / Spatial regularization forces regions / Figure 2", rows))
-    if R["match"] is not None and reg is not None:
-        base = R["match"][R["match"].kind == "baseline"].iloc[0]
-        other = R["match"][R["match"].kind == "other"].iloc[0]
-        secs.append(("Results: Concept shift without covariate shift (Table 3)", [
-            item("regions", str(len(reg)), f"matching results for the {word(len(reg))} regions"),
-            item("pooled unmatched vs baseline", f"{100 * pooled.unmatched:.1f}% vs {100 * base.unmatched:.0f}%",
-                 f"Pooled, {100 * pooled.unmatched:.1f}\\% of the regions' points have no match, against "
-                 f"{100 * base.unmatched:.0f}\\% in the Zone AE baseline"),
-            item("largest region unmatched share", f"{reg.unmatched.max():.3f}",
-                 "no region exceeds 5\\%" if reg.unmatched.max() <= 0.05 else None),
-            item("pooled eta vs baseline", f"{pooled.eta:.2f} vs {base.eta:.2f}",
-                 f"$\\eta={pooled.eta:.2f}$, against {base.eta:.2f} in the Zone AE baseline"),
-            item("regions above the baseline eta", f"{int((reg.eta > base.eta).sum())} of {len(reg)}",
-                 "every region lies above this baseline" if (reg.eta > base.eta).all() else None),
-            item("region eta range", f"{reg.eta.min():.2f} to {reg.eta.max():.2f}",
-                 f"from {reg.eta.min():.2f} to {reg.eta.max():.2f}"),
-            item("Other Zone A unmatched, eta", f"{100 * other.unmatched:.0f}%, {other.eta:.2f}",
-                 f"with {100 * other.unmatched:.0f}\\% unmatched and $\\eta={other.eta:.2f}$"),
-            item("flood share of the points / of their matches",
-                 "; ".join(f"{x['name']} {x.pos_points:.2f} / {x.pos_matches:.2f}" for _, x in reg.iterrows())
-                 + f"; all regions {pooled.pos_points:.2f} / {pooled.pos_matches:.2f}; Other Zone A "
-                   f"{other.pos_points:.2f} / {other.pos_matches:.2f}; baseline {base.pos_points:.2f} / "
-                   f"{base.pos_matches:.2f}"),
+    if have and s:
+        n_t = s["metrics"]["acc"]["n_tiles"]
+        best = max(rows, key=lambda k: rows[k].purity)
+        it = [claim("accuracy-on-the-line holds on all of Zone A (corr_te > 0)", s["corr_te_all"] > 0,
+                    "On all of Zone A, accuracy-on-the-line holds"),
+              item("corr_te on all Zone A", sgn(s["corr_te_all"], 2, False)),
+              item("OODSelect corr_te", f"{ood.r_te:.2f}",
+                   f"OODSelect finds a subset of {S} Zone A points where it inverts" if ood.r_te < 0 else
+                   "[does not hold on this run] OODSelect inverts"),
+              item("OODSelect: test tiles touched, components", f"{int(ood.tiles)} of {n_t}, {int(ood.components)}",
+                   f"OODSelect spreads its points across {int(ood.tiles)} of the {n_t} test tiles"
+                   + (", and they form no component" if int(ood.components) == 0 else "")),
+              item("GTV + smoothing: highest purity of Table tab:search; points in components of S, components",
+                   f"{best[0]}{' + smoothing' if best[1] else ''}; {int(gsm.comp_points)} of {S}, {int(gsm.components)}",
+                   f"has the highest purity in Table \\ref{{tab:search}} and places {int(gsm.comp_points)} of its {S} "
+                   f"points in {word(gsm.components)} components" if best == ("GTV", True) else
+                   "[does not hold on this run] GTV + smoothing has the highest purity in Table tab:search")]
+        if tt:
+            it.append(item("purity of GTV + smoothing above every other search over the K best trials: largest Holm p",
+                           f"K = {tt['k']}; {tt['p_max']:.2e}",
+                           f"Over the {tt['k']} best trials of each search, its purity is significantly higher than "
+                           f"that of every other search ({p_text(tt['p_max'])}" if tt["p_max"] < 0.05 else
+                           "[does not hold on this run] its purity is significantly higher than every other search's"))
+        it.append(claim("GTV + smoothing still inverts, more weakly than OODSelect", ood.r_te < gsm.r_te < 0,
+                        "It still inverts the correlation, although more weakly than OODSelect"))
+        it.append(item("Table tab:search caption: mu (Laplacian, GTV)", f"{mu['Laplacian']:g}, {mu['GTV']:g}",
+                       f"with $\\mu={mu['Laplacian']:g}$ for the Laplacian and $\\mu={mu['GTV']:g}$ for GTV"))
+        secs.append(("Results: OODSelect inverts the correlation / Spatial regularization forces the subset into "
+                     "regions (Table tab:search, Figure fig:maps)", it))
+    if match is not None and reg is not None:
+        it = [claim("fewer of the regions' points go unmatched than in the Zone AE baseline (pooled)",
+                    pooled.unmatched < base.unmatched,
+                    "fewer of the regions' points go unmatched than in the Zone AE baseline"),
+              item("unmatched share: pooled, largest region, baseline, Other Zone A",
+                   f"{pooled.unmatched:.4f}, {reg.unmatched.max():.4f}, {base.unmatched:.4f}, {other.unmatched:.4f}"),
+              claim("the regions' eta is above both the Zone AE baseline's and Other Zone A's (pooled)",
+                    pooled.eta > max(base.eta, other.eta),
+                    "the matched labels disagree more often in the regions than in the Zone AE baseline and the rest "
+                    "of Zone A"),
+              item("eta: pooled, by region, baseline, Other Zone A",
+                   f"{pooled.eta:.3f}; " + ", ".join(f"{x['name']} {x.eta:.3f}" for _, x in reg.iterrows())
+                   + f"; {base.eta:.3f}, {other.eta:.3f}"),
+              item("Table tab:regions caption: regions", str(len(reg)), f"Matching results for the {word(len(reg))} regions"),
+              item("flood share of the points / of their matches",
+                   "; ".join(f"{x['name']} {x.pos_points:.2f} / {x.pos_matches:.2f}" for _, x in reg.iterrows())
+                   + f"; all regions {pooled.pos_points:.2f} / {pooled.pos_matches:.2f}; Other Zone A "
+                     f"{other.pos_points:.2f} / {other.pos_matches:.2f}; baseline {base.pos_points:.2f} / "
+                     f"{base.pos_matches:.2f}")]
+        if rt:
+            sig = rt["eta_significant_both"]
+            it += [item("random regions per region", f"{rt['draws']:,}",
+                        f"Against {rt['draws']:,} random regions of the same size"),
+                   claim("no region's unmatched share is significantly higher (every p > 0.05, both pools)",
+                         rt["unmatched_p_min"] > 0.05, "no region's unmatched share is significantly higher"),
+                   item("pooled eta against random regions: p (Zone AE, Other Zone A)",
+                        f"{rt['eta_pooled_p']['Zone AE']:.4f}, {rt['eta_pooled_p']['Other Zone A']:.4f}",
+                        f"Pooled over the {word(len(reg))} regions, $\\eta$ is significantly higher than in random "
+                        f"regions of Zone AE ({p_text(rt['eta_pooled_p']['Zone AE'])}) and of the rest of Zone A "
+                        f"({p_text(rt['eta_pooled_p']['Other Zone A'])})"
+                        if max(rt["eta_pooled_p"].values()) < 0.05 else
+                        "[does not hold on this run] the pooled eta is significant against both pools"),
+                   item("regions above both null medians; regions significant (Holm) against both pools",
+                        f"{rt['eta_above_both']} of {len(reg)}; {', '.join(sig) or 'none'}",
+                        f"Region by region, all {word(len(reg))} lie above both, but only {sig[0]} is significant "
+                        f"after Holm's correction" if rt["eta_above_both"] == len(reg) and len(sig) == 1 else
+                        "[does not hold on this run] every region lies above both pools' medians and exactly one "
+                        "is significant")]
+        secs.append(("Results: Concept shift without covariate shift (Tables tab:regions, tab:regiontests)", it))
+
+    # ---------------------------------------------------------------- Analysis
+    ps = R.get("perf_strength")
+    if ps is not None:
+        secs.append(("Analysis: Group by model strength (Table tab:perf)", perf_items(ps, item, claim)))
+    bn = budget_numbers(R)
+    if bn:
+        b0, b1 = bn["budgets"][0], bn["budgets"][-1]
+        secs.append(("Analysis: Budget (Figure fig:budgets)", [
+            item("budgets", ", ".join(str(x) for x in bn["budgets"]),
+                 f"for budgets from {b0:,} to {b1:,} points"),
+            claim("from 50 to 10,000 points, OODSelect has the most negative corr_te and the lowest purity (alone), "
+                  "and the lowest purity with smoothing", all(bn["ood_strongest_lowest"]),
+                  "OODSelect has the strongest inversion from 50 to 10,000 points but the lowest purity, and its "
+                  "purity stays the lowest with smoothing"),
+            item("pairs of search and budget where smoothing raises purity / corr_te",
+                 f"{bn['raises_purity']} / {bn['raises_r_te']} of {bn['pairs']}",
+                 f"Smoothing raises purity in {bn['raises_purity']} of the {bn['pairs']} pairs of search and budget, "
+                 f"and it raises $\\text{{corr}}_\\text{{te}}$ in {bn['raises_r_te']}"),
+            claim("from 250 points up, GTV + smoothing has the highest purity of the searches with smoothing",
+                  bn["gtv_sm_highest_from_250"], "From 250 points and up, GTV with smoothing generally has the "
+                                                 "highest purity"),
+            claim("GTV + smoothing inverts more weakly at every budget above 500 than at 500",
+                  bn["gtv_sm_weakens_above_500"], "However, its inversion weakens above $S=500$"),
+            item("largest budget up to which Laplacian + smoothing keeps corr_te within 0.05 of its value at 500 "
+                 "(and below GTV + smoothing's purity from 500 up to it)", f"{bn['lap_sm_holds_to']:,}",
+                 f"The Laplacian with smoothing holds its inversion up to {bn['lap_sm_holds_to']:,} points, at a "
+                 f"lower purity" if bn["lap_sm_lower_purity"] else
+                 "[does not hold on this run] the Laplacian + smoothing has a lower purity than GTV + smoothing"),
+            item("r_te by budget, alone", bn["r_plain"]),
+            item("r_te by budget, + smoothing", bn["r_smoothed"]),
+            item("purity by budget, alone", bn["p_plain"]),
+            item("purity by budget, + smoothing", bn["p_smoothed"]),
         ]))
+    if have:
+        weak = [n for n in SEARCHES if round(rows[(n, True)].r_te, 2) > round(rows[(n, False)].r_te, 2)]
+        it = [claim("smoothing raises the purity of every search (Table tab:search)",
+                    all(rows[(n, True)].purity > rows[(n, False)].purity for n in SEARCHES),
+                    "smoothing raises the purity of every search"),
+              item("searches whose corr_te smoothing weakens (Table tab:search's rounded values)", ", ".join(weak),
+                   "but weakens the inversion of OODSelect and the Laplacian" if weak == ["OODSelect", "Laplacian"]
+                   else "[does not hold on this run] smoothing weakens the inversion of OODSelect and the Laplacian "
+                        "only")]
+        sm = smoothing_numbers(R)
+        if sm:
+            it.append(item("paired trials where smoothing raises purity - corr_te; largest Holm p (one-sided Wilcoxon)",
+                           f"{sm['raised']} of {sm['n']}; {sm['p_max']:.2e}",
+                           f"Over the {sm['k']} best trials of each search at $S={S}$, it raises purity minus "
+                           f"$\\text{{corr}}_\\text{{te}}$ in {sm['raised']} of the {sm['n']} paired trials, a significant "
+                           f"gain for all three searches (one-sided Wilcoxon signed-rank test, {p_text(sm['p_max'])})"
+                           if sm["p_max"] < 0.05 else
+                           "[does not hold on this run] smoothing's gain is significant for all three searches"))
+            it.append(item("by search: paired trials raised, p", "; ".join(
+                f"{r.search} {int(r.n_raised)} of {int(r.n)}, p {r.p_raw:.2e} (Holm {r.p_holm:.2e})"
+                for r in sm["table"].itertuples())))
+        secs.append(("Analysis: Ablation (Smoothing)", it))
+    gis = gis_numbers(R)
+    if gis:
+        w, o = gis["wetland"], gis["other"]
+        flood = [n for n in w["names"] if gis["flood_share"][n] > 0.5]
+        dry = [n for n in w["names"] if gis["flood_share"][n] < 0.5]
+        it = [item("points and regions inspected", f"{gis['points']}, {gis['regions']}",
+                   f"inspect all {gis['points']} points of the {word(gis['regions'])} regions"),
+              item("wetland regions (most points on NLCD 90 or 95): regions, points, share",
+                   f"{', '.join(w['names'])}; {w['points']} of {gis['points']} ({100 * w['points'] / gis['points']:.1f}%)",
+                   f"{cap(word(len(w['names'])))} are wetland regions, which hold {w['points']} of the {gis['points']} "
+                   f"points ({pct(w['points'] / gis['points'])})"),
+              item("wetland share by region", ", ".join(f"{n} {gis['wetland_share'][n]:.3f}" for n in gis["names"])),
+              item("flood share by region", ", ".join(f"{n} {gis['flood_share'][n]:.3f}" for n in gis["names"]))]
+        if len(flood) == 2 and len(dry) == 1:
+            n = dry[0]
+            it.append(item("wetland regions mostly flood; the non-flood points of the other",
+                           f"{' and '.join(flood)}; {n} {gis['nonflood'][n]} of {gis['size'][n]}",
+                           f"{' and '.join(flood)} are mostly Zone A flood points, while {gis['nonflood'][n]} of the "
+                           f"{gis['size'][n]} points of {n} are non-flood"))
+        if len(o["names"]) == 1:
+            n = o["names"][0]
+            it.append(item("the other region: points, share, share on cultivated crops (NLCD 82)",
+                           f"{n}; {o['points']} ({100 * o['points'] / gis['points']:.1f}%); "
+                           f"{100 * gis['crops'][n]:.1f}%",
+                           f"{n} holds the remaining {o['points']} points ({pct(o['points'] / gis['points'])}), "
+                           f"{pct(gis['crops'][n])} of them on cultivated crops"))
+            if reg is not None:
+                it.append(claim(f"{n} has the lowest eta of the regions", reg.set_index("name").eta.idxmin() == n,
+                                f"{n} does not show as much concept shift"))
+        secs.append(("Analysis: GIS Error Analysis", it))
+
+    # ---------------------------------------------------------------- Appendix A
+    if d and z:
+        v, t110 = d["variogram"], d["tiles"]["110km"]
+        r = pd.Series(v["ranges_km"])
+        near, far = r[r <= 50], r[r > 50].sort_values(ascending=False)
+        it = [item("variogram sample", str((R.get("variogram_summary") or {}).get("sample", "n/a")),
+                   f"from its variogram on {R['variogram_summary']['sample']:,} sampled points"
+                   if R.get("variogram_summary") else None),
+              item("features within 50 km: count, range (km); all features: count, median",
+                   f"{len(near)}, {near.min():.1f} to {near.max():.1f}; {len(r)}, {v['median_km']:.1f}",
+                   f"{cap(word(len(near)))} features have distances of {near.min():.0f} to {near.max():.0f} km, and the "
+                   f"median over all {word(len(r))} is {v['median_km']:.0f} km"),
+              item("features beyond 50 km (km); test tiles of 110 km tiles",
+                   ", ".join(f"{k} {x:.1f}" for k, x in far.items()) + f"; {t110['test_tiles']}",
+                   cap(series([FEATURE_NAMES.get(k, k) for k in far.index])) + f" stay correlated over "
+                   f"{far.min():.0f} to {far.max():.0f} km, but 110 km tiles would leave only {t110['test_tiles']} "
+                   f"test tiles"),
+              item("training tiles, those holding Zone AE points", f"{z['train_tiles']}, {z['train_tiles_with_points']}",
+                   f"Of the {z['train_tiles']} training tiles, {z['train_tiles_with_points']} hold Zone AE points")]
+        fs = set_stats(R)
+        if fs:
+            mi = fs["missing"]
+            never = [k for k, x in mi.items() if x == 0]
+            per = fs["any_missing_by_set"]
+            it += [item("missing over the three sets: soil flood frequency, fluvial class",
+                        f"{100 * mi['soil_floodfreq']:.2f}%, {100 * mi['soil_fluvclass']:.2f}%",
+                        f"soil flood frequency is missing for {100 * mi['soil_floodfreq']:.1f}\\% of points and fluvial "
+                        f"class for {100 * mi['soil_fluvclass']:.1f}\\%"),
+                   item("missing: topographic wetness, height above the nearest drainage; features never missing",
+                        f"{100 * mi['wetindexcat']:.2f}%, {100 * mi['hand']:.3f}%; {len(never)}",
+                        f"Topographic wetness is missing for {100 * mi['wetindexcat']:.1f}\\% and height above the "
+                        f"nearest drainage for {100 * mi['hand']:.2f}\\%, and the other {word(len(never))} features are "
+                        f"never missing"),
+                   item("points with a missing value (ID test; Train, OOD)",
+                        f"{100 * per['ID test']:.2f}%; {100 * per['Train']:.2f}%, {100 * per['OOD']:.2f}%",
+                        f"with a missing value in {100 * per['ID test']:.1f}\\% of its points, against "
+                        f"{100 * per['Train']:.1f}\\% of the training set and {100 * per['OOD']:.1f}\\% of the OOD set"
+                        if per["ID test"] > max(per["Train"], per["OOD"]) else
+                        "[does not hold on this run] the ID test set is the most affected")]
+        if R["match_summary"]:
+            it.append(item("Zone AE test points left out of the matching (a numeric feature missing)",
+                           str(R["match_summary"]["pool_dropped"]),
+                           f"The {R['match_summary']['pool_dropped']} Zone AE test points that lack a numeric feature are "
+                           f"left out of the matching"))
+        secs.append(("Appendix A: Tile Size, Missing Values", it))
+
+    # ---------------------------------------------------------------- Appendix B
+    if z:
+        pk = man.get("packages") or {}
+        dg = z["degenerate"]
+        it = [item("features, training points", f"{len(d['features']) if d else 'n/a'}, {z['n_train']:,}",
+                   f"every model trains on all {word(len(d['features']))} features and all {z['n_train']:,} training "
+                   f"points" if d else None),
+              item("scikit-learn, XGBoost versions", f"{pk.get('scikit-learn')}, {pk.get('xgboost')}",
+                   f"the defaults of scikit-learn {pk['scikit-learn']} and XGBoost {pk['xgboost']}"
+                   if pk.get("scikit-learn") and pk.get("xgboost") else None),
+              item("settings, degenerate, duplicates, N", f"{z['settings']}, {dg}, {z['duplicate']}, {z['kept']}",
+                   f"Of the {z['settings']} settings, {dg} {'predicts' if dg == 1 else 'predict'} one class for more "
+                   f"than 95\\% of the ID test points and {z['duplicate']} repeat the predictions of an earlier "
+                   f"setting, which leaves $N={z['kept']}$ models")]
+        if st:
+            lam, lr, em, tau, W = (st.get(k) for k in ("lambda_range", "lr_range", "eta_min_range", "tau_range",
+                                                        "W_range"))
+            it.append(item("trials, steps, patience", f"{st.get('trials')}, {st.get('max_steps')}, {st.get('patience')}",
+                           f"with $T={st.get('trials')}$ trials of at most {st.get('max_steps'):,} steps and patience "
+                           f"$P={st.get('patience')}$" if st.get("max_steps") else None))
+            if all(x is not None for x in (lam, lr, em, tau, W)):
+                it.append(item("search ranges: lambda, initial and minimum learning rate, tau, W",
+                               f"{lam}, {lr}, {em}, {tau}, {W}",
+                               f"draws $\\lambda$ from $[{pow10(lam[0])},{pow10(lam[1])}]$, the initial and minimum "
+                               f"learning rates from $[{pow10(lr[0])},{pow10(lr[1])}]$ and $[{pow10(em[0])},"
+                               f"{pow10(em[1])}]$, all log-uniformly, $\\tau$ from {tau[0]} to {tau[1]}, and $W$ from "
+                               f"{W[0]:,} to {W[1]:,}"))
+        ch = mu_choice(R)
+        if ch:
+            best = {k: sorted((x for x in ch["scores"][k] if x["eligible"]), key=lambda x: -x["score"]) for k in
+                    ("laplacian", "gtv")}
+            l1, l2 = best["laplacian"][0], best["laplacian"][1]
+            it += [item("highest scores: mu (Laplacian, GTV)", f"{l1['mu']:g}, {best['gtv'][0]['mu']:g}",
+                        f"The highest scores give $\\mu={l1['mu']:g}$ for the Laplacian and "
+                        f"$\\mu={best['gtv'][0]['mu']:g}$ for GTV"),
+                   item("Laplacian: the runner-up mu and its score against the chosen one",
+                        f"mu {l2['mu']:g}: {l2['score']:.6f} vs {l1['score']:.6f}",
+                        f"For the Laplacian, $\\mu={l2['mu']:g}$ scores almost as high ({l2['score']:.4f} against "
+                        f"{l1['score']:.4f})")]
+        if pk.get("python") and pk.get("torch") and pk.get("optuna"):
+            it.append(item("Python, PyTorch, Optuna", f"{pk['python']}, {pk['torch']}, {pk['optuna']}",
+                           f"Python {minor(pk['python'])}, PyTorch {minor(pk['torch'])}, and Optuna "
+                           f"{minor(pk['optuna'])}"))
+        it.append(item("time to fit the settings (s)", f"{z['fit_secs']:.1f}",
+                       f"The {z['settings']} settings train in {z['fit_secs']:.0f} seconds"))
+        rtm = R.get("runtime")
+        if rtm is not None and mu:
+            srch = rtm[(rtm.what == "search") & (rtm.S == S)]
+            mins = {}
+            for n in SEARCHES:
+                g = srch[(srch.method == n.lower()) & np.isclose(srch.mu, mu[n])]
+                if len(g):
+                    mins[n] = float(g.minutes.iloc[0])
+            smo = rtm[rtm.what.str.startswith("smoothing stage")]
+            if len(mins) == 3:
+                it.append(item("minutes of each search at S (its trials)", ", ".join(f"{n} {x:.2f}" for n, x in
+                                                                                     mins.items()),
+                               f"its {st.get('trials')} trials take {mins['OODSelect']:.1f} minutes for OODSelect, "
+                               f"{mins['Laplacian']:.1f} minutes for the Laplacian, and {mins['GTV']:.1f} minutes for "
+                               f"GTV"))
+            if len(smo):
+                it.append(claim("the smoothing stage (every subset) takes under a second", float(smo.secs.iloc[0]) < 1,
+                                "smoothing takes under a second"))
+        seed = re.search(r"random_state=(\d+)", str(st.get("model_split", "")))
+        if seed and st.get("cell_seed") is not None:
+            it.append(item("seeds: tiles and search; model split", f"{st['cell_seed']}, {st.get('search_seed')}; "
+                           f"{seed.group(1)}",
+                           f"all derive from seed {st['cell_seed']}, and the model split uses seed {seed.group(1)}"
+                           if st["cell_seed"] == st.get("search_seed") else None))
+        if have:
+            it += [item("Model development: OODSelect purity alone -> + smoothing; points of + smoothing in "
+                        "components", f"{share(ood.purity)} -> {share(osm.purity)}; {int(osm.comp_points)}",
+                        f"It raises the purity from {share(ood.purity)} to {share(osm.purity)}"),
+                   item("Model development: OODSelect + smoothing points in components", str(int(osm.comp_points)),
+                        f"only {int(osm.comp_points)} of its {S} points fall in components"),
+                   item("Model development: Laplacian points in components", str(int(lap.comp_points)),
+                        f"Without smoothing, it places {int(lap.comp_points)} points in components"),
+                   item("Model development: GTV points in components, components (inverts more weakly than the "
+                        "Laplacian)", f"{int(gtv.comp_points)}, {int(gtv.components)}",
+                        f"It places {int(gtv.comp_points)} points in {word(gtv.components)} components, with a weaker "
+                        f"inversion" if gtv.r_te > lap.r_te else
+                        "[does not hold on this run] GTV inverts more weakly than the Laplacian"),
+                   item("Model development: GTV + smoothing purity (highest), points in components, components",
+                        f"{share(gsm.purity)}, {int(gsm.comp_points)}, {int(gsm.components)}",
+                        f"GTV with smoothing reaches the highest purity of {share(gsm.purity)} and places "
+                        f"{int(gsm.comp_points)} points in {word(gsm.components)} components"
+                        if max(rows, key=lambda k: rows[k].purity) == ("GTV", True) else
+                        "[does not hold on this run] GTV + smoothing has the highest purity")]
+        secs.append(("Appendix B: Model Grids, Search Settings, Regularization Weight, Run Times, Model Development",
+                     it))
+
+    # ---------------------------------------------------------------- Appendix C
+    it = []
+    if tt and have:
+        it += [item("best trials per search (K)", str(tt["k"]),
+                    f"we take the {tt['k']} trials with the lowest validation correlation"),
+               item("tests under Holm's correction", str(tt["n_tests"]),
+                    f"Holm's correction covers the {word(tt['n_tests'])} tests"),
+               item("GTV + smoothing: trials that invert; their median corr_te; the reported trial's corr_te",
+                    f"{tt['negative']} of {tt['n']}; {tt['r_te_median']:.3f}; {gsm.r_te:.3f}",
+                    f"All {tt['n']} trials of GTV with smoothing invert, but their median $\\text{{corr}}_\\text{{te}}$ of "
+                    f"${tt['r_te_median']:.2f}$ is weaker than the ${gsm.r_te:.2f}$ of the reported trial"
+                    if tt["negative"] == tt["n"] and tt["r_te_median"] > gsm.r_te else
+                    "[does not hold on this run] all trials invert, more weakly than the reported trial"),
+               item("Table tab:trialtests caption: trials, S", f"{tt['k']}, {S}",
+                    f"The {tt['k']} best trials of each search at $S={S}$")]
+    if rt and reg is not None:
+        it += [item("random regions per region; k of their graph", f"{rt['draws']:,}; {rt['knn']}",
+                    f"breadth-first search on a {rt['knn']}-nearest-neighbor graph"),
+               item("p-value denominator", str(rt["draws"] + 1),
+                    f"We repeat this {rt['draws']:,} times for each region. The one-sided $p$-value is "
+                    f"$(1+b)/{rt['draws'] + 1}$"),
+               item("regions under Holm's correction; points of the All regions row", f"{len(reg)}; {int(pooled.n)}",
+                    f"Holm's correction covers the {word(len(reg))} regions. The All regions row treats the "
+                    f"{word(len(reg))} regions as one set of {int(pooled.n)} points"),
+               item("Table tab:regiontests caption: random regions", f"{rt['draws']:,}",
+                    f"Each region against {rt['draws']:,} random regions of the same size")]
+    if it:
+        secs.append(("Appendix C: Purity Tests, Region Tests (Tables tab:trialtests, tab:regiontests)", it))
+
+    # ---------------------------------------------------------------- the choice of mu, in full
     ch = mu_choice(R)
     if ch:
         names = dict(laplacian="Laplacian", gtv="GTV")
@@ -564,91 +908,90 @@ def numbers(R) -> list[tuple[str, list[dict]]]:
               item("the rule on this run's own mu sweep picks the run's mu", str(ch["reproduces"]))]
         for loss in ("laplacian", "gtv"):
             it.append(item(f"{names[loss]} + smoothing, by mu: score (purity, r_val)", "; ".join(
-                f"mu {x['mu']:g}: {x['score']:.3f} ({x['purity']:.2f}, {x['r_val']:+.2f})"
+                f"mu {x['mu']:g}: {x['score']:.4f} ({x['purity']:.2f}, {x['r_val']:+.2f})"
                 + ("" if x["eligible"] else " not eligible") + (" <- chosen" if x["chosen"] else "")
                 for x in ch["scores"][loss])))
             x = pick(R, names[loss], REPORTED_S, True)
             it.append(item(f"{names[loss]} + smoothing at its chosen mu: r_val, corr_te, purity, components (points)",
                            f"{x.r_val:+.2f}, {x.r_te:+.2f}, {share(x.purity)}, {int(x.components)} "
                            f"({int(x.comp_points)})"))
-        secs.append(("Analysis: Choice of mu (Figure fig:tradeoff; replaces the mu sensitivity paragraph)", it))
-    bn = budget_numbers(R)
-    if bn:
-        secs.append(("Analysis: Budget (Figure fig:budgets)", [
-            item("budgets in the grid", ", ".join(str(x) for x in bn["budgets"])),
-            item("without smoothing, every search inverts (r_te < -0.3) at every budget up to 10,000",
-                 str(bn["plain_all_invert_to_10000"]),
-                 "all three searches invert at every budget up to 10,000 points" if bn["plain_all_invert_to_10000"] else None),
-            item("with smoothing, the smallest budget from which all three invert up to 10,000", str(bn["smoothed_from"]),
-                 f"with smoothing, they do from {bn['smoothed_from']} points up" if bn["smoothed_from"] else None),
-            item("r_te at the largest budget (share of Zone A), alone / + smoothing",
-                 f"S = {bn['largest']:,} ({bn['largest_share']:.0%}): " + "; ".join(
-                     f"{k} {v[0]:+.2f} / {v[1]:+.2f}" for k, v in bn["r_largest"].items()),
-                 f"At {bn['largest']:,} points, which is {bn['largest_share']:.0%}".replace("%", "\\%") + " of Zone A, none does"
-                 if bn["none_inverts_at_largest"] else None),
-            item("GTV has the highest purity at every budget 20-10,000 (alone, + smoothing)",
-                 f"{bn['gtv_most_coherent'][0]}, {bn['gtv_most_coherent'][1]}",
-                 "GTV is the most coherent search at every budget from 20 to 10,000 points" if all(bn["gtv_most_coherent"]) else None),
-            item("GTV + smoothing purity, 50-10,000", f"{bn['gtv_sm_purity'][0]:.2f} to {bn['gtv_sm_purity'][1]:.2f}",
-                 f"its purity stays between {bn['gtv_sm_purity'][0]:.2f} and {bn['gtv_sm_purity'][1]:.2f} from 50 points up"),
-            item("GTV + smoothing inverts less than Laplacian + smoothing, 250-10,000 (r_te gap)",
-                 f"{bn['gtv_vs_lap_sm'][0]:.2f} to {bn['gtv_vs_lap_sm'][1]:.2f}",
-                 f"it inverts {bn['gtv_vs_lap_sm'][0]:.2f} to {bn['gtv_vs_lap_sm'][1]:.2f} less than the Laplacian with "
-                 f"smoothing from 250 points up"),
-            item("Laplacian alone, purity at 20 and 250", f"{bn['lap_purity_20']:.2f}, {bn['lap_purity_250']:.2f}",
-                 f"its purity drops to {bn['lap_purity_20']:.2f} at 20 points and to {bn['lap_purity_250']:.2f} at 250 points"),
-            item("r_te by budget, alone", bn["r_plain"]),
-            item("r_te by budget, + smoothing", bn["r_smoothed"]),
-        ]))
-    if R["subsets"] is not None:
-        rows = []
-        trio = [(n, pick(R, n), pick(R, n, REPORTED_S, True)) for n in SEARCHES]
-        if all(p is not None and q is not None for _, p, q in trio):
-            rows.append(item("purity alone -> + smoothing (OODSelect, Laplacian, GTV)",
-                             ", ".join(f"{share(p.purity)} to {share(q.purity)}" for _, p, q in trio),
-                             f"from {share(trio[0][1].purity)} to {share(trio[0][2].purity)} for OODSelect, from "
-                             f"{share(trio[1][1].purity)} to {share(trio[1][2].purity)} for the Laplacian, and from "
-                             f"{share(trio[2][1].purity)} to {share(trio[2][2].purity)} for GTV"))
-            # Read from Table 2 (the paper's Ablation reads its rounded values): -0.85 -> -0.80 is 0.05.
-            w = [round(q.r_te, 2) - round(p.r_te, 2) for _, p, q in trio]
-            w_raw = [q.r_te - p.r_te for _, p, q in trio]
-            rows.append(item("corr_te weakens by (OODSelect, Laplacian, GTV), from Table 2's rounded values "
-                             "(unrounded in parentheses)",
-                             ", ".join(f"{x:.2f} ({y:.3f})" for x, y in zip(w, w_raw)),
-                             f"weakens by {min(w):.2f} to {max(w):.2f}"))
-            lap_sm, gtv_al = trio[1][2], trio[2][1]
-            rows.append(item("Laplacian + smoothing vs GTV alone: purity, points in components",
-                             f"{share(lap_sm.purity)} vs {share(gtv_al.purity)}, {int(lap_sm.comp_points)} vs "
-                             f"{int(gtv_al.comp_points)}",
-                             f"with a purity of {share(lap_sm.purity)} against {share(gtv_al.purity)}, but its components "
-                             f"hold fewer points, {int(lap_sm.comp_points)} against {int(gtv_al.comp_points)}"))
-            g = trio[2][2]
-            rows.append(item("GTV + smoothing: points in components, components", f"{int(g.comp_points)}, {int(g.components)}",
-                             f"with {int(g.comp_points)} points in {word(g.components)} components"))
-        if rows:
-            secs.append(("Analysis: Ablation (smoothing)", rows))
-    ps = R.get("perf_strength")
-    if ps is not None:
-        secs.append(("Analysis: Performance by model strength (Table tab:perf)", perf_items(ps, item)))
-    if z:
-        fam_secs = R["manifest"]["stages"].get("zoo", {}).get("fit_secs") if R.get("manifest") else None
-        searches = R["subsets"]
-        med = None
-        if searches is not None and R.get("manifest"):
-            secs_ = [u.get("secs") for k, u in R["manifest"].get("units", {}).items() if u.get("secs")]
-            med = float(np.median(secs_)) if secs_ else None
-        secs.append(("Appendix", [
-            item("settings, degenerate, duplicates, N", f"{z['settings']}, {z['degenerate']}, {z['duplicate']}, {z['kept']}",
-                 f"Of the {z['settings']} settings, {z['degenerate']} predicts one class for more than 95\\% of the ID test "
-                 f"points, and {z['duplicate']} repeat the predictions of an earlier setting, which leaves $N={z['kept']}$ models"),
-            item("training points", f"{z['n_train']:,}", f"all {z['n_train']:,} training points"),
-            item("time to fit the 369 settings (this run)", f"{fam_secs:.0f} s" if fam_secs else "n/a"),
-            item("median search wall time (this run, searches run in parallel)", f"{med / 60:.1f} min" if med else "n/a"),
-        ]))
+        secs.append(("The choice of mu in full (Figure fig:tradeoff)", it))
     return secs
 
 
-def perf_items(t: pd.DataFrame, item) -> list[dict]:
+def set_stats(R) -> dict | None:
+    """From data/figure1.parquet (the three sets' points and features): the missing shares over the three sets,
+    the share of points with any missing value (all, by set), the median distance to the coast by set (km) and the
+    share of developed land (NLCD 21 to 24) by set."""
+    f = R.get("figure1")
+    if f is None:
+        return None
+    feats = [c for c in f.columns if c not in ("set", "point_id")]
+    any_m = f[feats].isna().any(axis=1)
+    return dict(missing={c: float(f[c].isna().mean()) for c in feats}, any_missing=float(any_m.mean()),
+                any_missing_by_set={k: float(any_m[f.set == k].mean()) for k in SETS},
+                coast_km={k: float(np.median(10.0 ** f.log10_dist_coast[f.set == k]) / 1000) for k in SETS},
+                developed={k: float(f.landcover[f.set == k].between(21, 24).mean()) for k in SETS})
+
+
+def trial_numbers(R) -> dict | None:
+    """The purity tests over the K best trials (tests/ of aotil/trial_tests.py): K, the number of tests Holm's
+    correction covers, their largest Holm p, and GTV + smoothing's trials (how many invert, their median corr_te)."""
+    t, sm = R.get("trial_tests"), R.get("trial_summary")
+    if t is None or not sm:
+        return None
+    k = int(sm["k"])
+    main = t[t.k.astype(str) == str(k)]
+    tests = main[main.p_holm.notna()]
+    ours = main[(main.search == "GTV") & main.smoothing.astype(bool)]
+    return dict(k=k, n_tests=len(tests), p_max=float(tests.p_holm.max()), negative=int(sm["gtv_smoothing_r_te_negative"]),
+                n=int(sm["n"]), r_te_median=float(ours.r_te_median.iloc[0]))
+
+
+def smoothing_numbers(R) -> dict | None:
+    """Smoothing's paired gain in purity - corr_te over the K best trials (tests/smoothing_tests.csv); p_max is the
+    largest p after Holm's correction across the searches."""
+    t = R.get("smoothing_tests")
+    if t is None:
+        return None
+    return dict(table=t, k=int(t.k.iloc[0]), raised=int(t.n_raised.sum()), n=int(t.n.sum()), p_max=float(t.p_holm.max()))
+
+
+def region_test_numbers(R) -> dict | None:
+    """The tests against random regions (region_tests/ of aotil/region_tests.py)."""
+    t, sm = R.get("region_tests"), R.get("region_tests_summary")
+    if t is None or not sm:
+        return None
+    eta, un = t[t.metric == "eta"], t[t.metric == "unmatched"]
+    reg = eta[eta.kind == "region"]
+    above = reg.assign(above=reg.observed > reg.null_median).groupby("region").above.all()
+    sig = reg.assign(sig=reg.p_holm < 0.05).groupby("region", sort=False).sig.all()
+    un_p = pd.concat([un[un.kind == "region"].p_holm, un[un.kind == "pooled"].p_raw])
+    return dict(draws=int(sm["draws"]), knn=int(sm["knn"]), unmatched_p_min=float(un_p.min()),
+                eta_pooled_p=eta[eta.kind == "pooled"].set_index("pool").p_raw.to_dict(),
+                eta_above_both=int(above.sum()), eta_significant_both=[r for r, ok in sig.items() if ok])
+
+
+def gis_numbers(R) -> dict | None:
+    """The regions' points (regions/points.parquet): flood shares, wetland shares (NLCD 90 and 95) and crop shares
+    (NLCD 82) by region; a wetland region holds most of its points on wetland."""
+    p = R.get("region_points")
+    if p is None:
+        return None
+    p = p[p.in_component.astype(bool)]
+    g = p.groupby("component_name")
+    size = g.size()
+    names = list(size.sort_values(ascending=False, kind="stable").index)
+    wet = g.landcover.apply(lambda x: float(x.isin([90, 95]).mean()))
+    w = [n for n in names if wet[n] > 0.5]
+    o = [n for n in names if n not in w]
+    return dict(points=len(p), regions=len(names), names=names, size=size.to_dict(),
+                flood_share=g.label.mean().to_dict(), nonflood=(size - g.label.sum()).astype(int).to_dict(),
+                wetland_share=wet.to_dict(), crops=g.landcover.apply(lambda x: float((x == 82).mean())).to_dict(),
+                wetland=dict(names=sorted(w), points=int(size[w].sum())), other=dict(names=o, points=int(size[o].sum())))
+
+
+def perf_items(t: pd.DataFrame, item, claim) -> list[dict]:
     """The numbers of the paragraph "Group by model strength" from perf/by_model_strength.csv."""
     quarters = list(QUARTER_LABELS)[:4]
     g = {m: t[t.metric == m].set_index("group") for m in ("acc", "auc", "f1")}
@@ -659,33 +1002,40 @@ def perf_items(t: pd.DataFrame, item) -> list[dict]:
     p_strong = max(g[m].loc[strong, "holm_p_quarters"] for m in g)
     acc_d = [g["acc"].loc[q, "delta"] for q in quarters]
     n_strong = int(g["acc"].loc[strong, "n_models"])
+    ood = [g["acc"].loc[q, "ood"] for q in quarters[1:]]
+    near = round(float(np.mean(ood)), 2)
+    n_all = int(g["acc"].loc["All models", "n_models"])
     items = [
         item("models per quartile (by pooled ID accuracy, weakest first)",
              ", ".join(str(int(g["acc"].loc[q, "n_models"])) for q in quarters)),
+        item("Table tab:perf caption: models", str(n_all), f"each quartile of the {n_all} models"),
         item("tiles (accuracy and F1, AUROC)", f"{int(g['acc'].n_tiles.iloc[0])}, {int(g['auc'].n_tiles.iloc[0])}"),
-        item("the accuracy Delta grows with the strength of the models", str(bool(np.all(np.diff(acc_d) > 0))),
-             None),
+        claim("the accuracy Delta grows with the strength of the models", bool(np.all(np.diff(acc_d) > 0)),
+              "The accuracy shift grows with the strength of the models"),
+        claim("the strongest quartile has the largest Delta in all three metrics",
+              all(g[m].loc[strong, "delta"] == max(g[m].loc[q, "delta"] for q in quarters) for m in g),
+              "the strongest quartile shifts the most in all three metrics"),
         item("weakest quartile: accuracy Delta; share of its models less accurate on Zone A",
-             f"{gap(acc_d[0], 3, False)}; {100 * g['acc'].loc[weak, 'models_worse']:.0f}%",
-             f"only {pct(g['acc'].loc[weak, 'models_worse'])} of its models are less accurate there"),
-        item("weakest quartile: AUROC and F1 Delta",
-             f"{gap(g['auc'].loc[weak, 'delta'], 3, False)}, {gap(g['f1'].loc[weak, 'delta'], 3, False)}",
-             f"it does lose {gap(g['auc'].loc[weak, 'delta'], 3)} AUROC and {gap(g['f1'].loc[weak, 'delta'], 3)} F1"),
-        item("strongest quartile: accuracy, AUROC, F1 Delta",
-             ", ".join(gap(g[m].loc[strong, "delta"], 3, False) for m in g),
-             f"The strongest quartile loses {gap(g['acc'].loc[strong, 'delta'], 3)} accuracy, "
-             f"{gap(g['auc'].loc[strong, 'delta'], 3)} AUROC, and {gap(g['f1'].loc[strong, 'delta'], 3)} F1"),
-        item("strongest quartile: share of its models worse on Zone A (accuracy, AUROC, F1)",
-             ", ".join(f"{g[m].loc[strong, 'models_worse']:.2f}" for m in g),
-             f"all {n_strong} of its models do worse on Zone A in every metric" if strong_all else None),
+             f"{gap(acc_d[0], 3, False)}; {100 * g['acc'].loc[weak, 'models_worse']:.1f}%",
+             f"Only {pct(g['acc'].loc[weak, 'models_worse'])} of the weakest quartile's models are less accurate on "
+             f"Zone A"),
+        item("strongest quartile: models; share worse on Zone A (accuracy, AUROC, F1)",
+             f"{n_strong}; " + ", ".join(f"{g[m].loc[strong, 'models_worse']:.2f}" for m in g),
+             f"all {n_strong} of the strongest quartile's models do worse there in every metric" if strong_all else
+             "[does not hold on this run] all of the strongest quartile's models do worse in every metric"),
         item("quartiles significant in all three metrics (Wilcoxon over the tiles, Holm over the four quartiles, "
-             "p <= 0.05)", ", ".join(QUARTER_LABELS[q] for q in sig) or "none"),
-        item("strongest quartile: largest Holm p of the three metrics", f"{p_strong:.3f}",
-             f"Holm's correction over the four quartiles, $p\\leq{p_strong:.3f}$" if sig == [strong] else None),
-        item("per-tile ID accuracy: second and strongest quartile",
-             f"{g['acc'].loc[quarters[1], 'id']:.3f}, {g['acc'].loc[strong, 'id']:.3f}",
-             f"ID accuracy rises from {g['acc'].loc[quarters[1], 'id']:.3f} in the second quartile to "
-             f"{g['acc'].loc[strong, 'id']:.3f} in the strongest"),
+             "p <= 0.05); the strongest's largest Holm p", f"{', '.join(QUARTER_LABELS[q] for q in sig) or 'none'}; "
+                                                          f"{p_strong:.4f}",
+             f"The strongest is the only quartile whose shift is significant in all three metrics "
+             f"($p\\leq{p_strong:.3f}$" if sig == [strong] else
+             "[does not hold on this run] the strongest is the only quartile significant in all three metrics"),
+        item("per-tile ID accuracy: second and strongest quartile; OOD accuracy of the top three quartiles",
+             f"{g['acc'].loc[quarters[1], 'id']:.3f}, {g['acc'].loc[strong, 'id']:.3f}; "
+             + ", ".join(f"{x:.3f}" for x in ood),
+             f"per-tile ID accuracy rises from {g['acc'].loc[quarters[1], 'id']:.3f} in the second quartile to "
+             f"{g['acc'].loc[strong, 'id']:.3f} in the strongest, but accuracy on Zone A stays near {near:.2f}"
+             if max(abs(x - near) for x in ood) <= 0.01 else
+             "[does not hold on this run] OOD accuracy stays within 0.01 of one value from the second quartile up"),
         item("per-tile OOD accuracy by quartile", ", ".join(f"{g['acc'].loc[q, 'ood']:.3f}" for q in quarters)),
     ]
     for m in g:
@@ -698,42 +1048,41 @@ def perf_items(t: pd.DataFrame, item) -> list[dict]:
 
 
 def budget_numbers(R) -> dict | None:
+    """The Budget paragraph's statements on the budget grid (13 budgets, each search at its chosen mu, alone and
+    + smoothing). "Holds its inversion" up to a budget: from S = 500 to that budget, corr_te stays within 0.05 of its
+    value at S = 500."""
     t = budget_grid(R)
     if t is None or t.empty:
         return None
-    full = all(len(t[(t.search == s) & (t.smoothing == sm)]) == 13 for s in SEARCHES for sm in (False, True))
-    if not full:
+    if not all(len(t[(t.search == s) & (t.smoothing == sm)]) == 13 for s in SEARCHES for sm in (False, True)):
         return None
-    m = n_ood(R)
     r = {sm: t[t.smoothing == sm].pivot(index="S", columns="search", values="r_te") for sm in (False, True)}
     pu = {sm: t[t.smoothing == sm].pivot(index="S", columns="search", values="purity") for sm in (False, True)}
     budgets = sorted(r[False].index)
-    largest = budgets[-1]
-    upto = [b for b in budgets if b <= 10000]
-    inv = r[False] < -0.3
-    largest_all = max((b for b in budgets if inv.loc[:b].all().all()), default=None)
-    sm_inv = r[True] < -0.3
-    sm_from = None
-    for b in upto:
-        if sm_inv.loc[[x for x in upto if x >= b]].all().all():
-            sm_from = b
+    mid = [b for b in budgets if 50 <= b <= 10000]
+    big = [b for b in budgets if b >= 250]
+    above = [b for b in budgets if b > REPORTED_S]
+    ref = r[True].loc[REPORTED_S, "Laplacian"]
+    holds = REPORTED_S
+    for b in [x for x in budgets if x > REPORTED_S]:
+        if r[True].loc[b, "Laplacian"] > ref + 0.05:
             break
-    mid = [b for b in budgets if 20 <= b <= 10000]
-    s50 = [b for b in budgets if 50 <= b <= 10000]
-    s250 = [b for b in budgets if 250 <= b <= 10000]
-    gap_sm = (r[True].loc[s250, "GTV"] - r[True].loc[s250, "Laplacian"])
-    return dict(budgets=budgets, largest_all_invert=largest_all,
-                plain_all_invert_to_10000=bool(inv.loc[upto].all().all()), smoothed_from=sm_from,
-                largest=largest, largest_share=largest / m,
-                r_largest={s: (float(r[False].loc[largest, s]), float(r[True].loc[largest, s])) for s in SEARCHES},
-                none_inverts_at_largest=bool((r[False].loc[largest] >= -0.3).all() and (r[True].loc[largest] >= -0.3).all()),
-                gtv_most_coherent=tuple(bool(all(pu[sm].loc[b, "GTV"] >= pu[sm].loc[b].max() for b in mid))
-                                        for sm in (False, True)),
-                gtv_sm_purity=(float(pu[True].loc[s50, "GTV"].min()), float(pu[True].loc[s50, "GTV"].max())),
-                gtv_vs_lap_sm=(float(gap_sm.min()), float(gap_sm.max())),
-                lap_purity_20=float(pu[False].loc[20, "Laplacian"]), lap_purity_250=float(pu[False].loc[250, "Laplacian"]),
-                r_plain="; ".join(f"S={b}: " + ", ".join(f"{s} {r[False].loc[b, s]:+.2f}" for s in SEARCHES) for b in budgets),
-                r_smoothed="; ".join(f"S={b}: " + ", ".join(f"{s} {r[True].loc[b, s]:+.2f}" for s in SEARCHES) for b in budgets))
+        holds = b
+    span = [b for b in budgets if REPORTED_S <= b <= holds]
+
+    def table(x):
+        return "; ".join(f"S={b}: " + ", ".join(f"{s} {x.loc[b, s]:+.2f}" for s in SEARCHES) for b in budgets)
+    return dict(budgets=budgets, pairs=int(r[False].size),
+                ood_strongest_lowest=(bool(all(r[False].loc[b].idxmin() == "OODSelect" for b in mid)),
+                                      bool(all(pu[False].loc[b].idxmin() == "OODSelect" for b in mid)),
+                                      bool(all(pu[True].loc[b].idxmin() == "OODSelect" for b in mid))),
+                raises_purity=int((pu[True] > pu[False]).sum().sum()), raises_r_te=int((r[True] > r[False]).sum().sum()),
+                gtv_sm_highest_from_250=bool(all(pu[True].loc[b].idxmax() == "GTV" for b in big)),
+                gtv_sm_weakens_above_500=bool(all(r[True].loc[b, "GTV"] > r[True].loc[REPORTED_S, "GTV"]
+                                                  for b in above)),
+                lap_sm_holds_to=int(holds),
+                lap_sm_lower_purity=bool(all(pu[True].loc[b, "Laplacian"] < pu[True].loc[b, "GTV"] for b in span)),
+                r_plain=table(r[False]), r_smoothed=table(r[True]), p_plain=table(pu[False]), p_smoothed=table(pu[True]))
 
 
 # ------------------------------------------------------------------ self-checks

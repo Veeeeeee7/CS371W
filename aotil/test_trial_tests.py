@@ -7,7 +7,10 @@
    subsets.smooth's; purity and the correlations are graph.purity's and subsets.probit_r's.
 3. tests on hand-made groups: Mann-Whitney against the four other searches, Wilcoxon (paired by trial) against GTV
    alone, the reference row without a test, Holm's correction, K = the best K trials and "all".
-4. The LaTeX table: two decimals for the medians, three for the p-values, $<$0.001, leading zeros.
+4. The LaTeX table in the paper's layout (Table tab:trialtests): two decimals for the medians, the Holm p with three
+   decimals, $<$0.001, leading zeros.
+5. smoothing_tests: smoothing's paired gain in purity - corr_te over the K best trials of each search, the trials it
+   raises, the one-sided Wilcoxon p (scipy's on the same differences) and Holm over the three searches.
 """
 from __future__ import annotations
 
@@ -84,7 +87,7 @@ def check_tests():
     v = groups()
     t = tt.tests(v, 20)
     check(t.group.tolist() == ["OODSelect", "OODSelect + smoothing", "Laplacian", "Laplacian + smoothing", "GTV",
-                               "GTV + smoothing"] and (t.n == 20).all(), "six groups of the 20 best trials, in Table 2's order")
+                               "GTV + smoothing"] and (t.n == 20).all(), "six groups of the 20 best trials, in Table tab:search's order")
     ours = v[(v.search == "GTV") & v.smoothing & (v["rank"] < 20)].sort_values("trial")
     lap = v[(v.search == "Laplacian") & v.smoothing & (v["rank"] < 20)]
     gtv = v[(v.search == "GTV") & ~v.smoothing & (v["rank"] < 20)].sort_values("trial")
@@ -117,12 +120,35 @@ def check_tests():
 def check_latex():
     print("4. the LaTeX table")
     tex = tt.latex(tt.tests(groups(), 20)).splitlines()
-    check(tex[0] == r"\begin{tabular}{@{}lcccc@{}}" and tex[1] == r"\toprule" and tex[-2] == r"\bottomrule" and len(tex) == 12,
-          "booktabs, six rows")
+    check(tex[0] == r"\begin{tabular}{@{}lccc@{}}" and tex[1] == r"\toprule" and tex[-2] == r"\bottomrule" and len(tex) == 12
+          and tex[2].endswith(r"& $\boldsymbol{p}$ \\"), "booktabs, six rows, one p column (Holm)")
     check(tex[4].startswith("OODSelect & 0.") and tex[5].startswith(r"\quad + smoothing & 0.") and "$<$0.001" in tex[4]
-          and tex[-3].endswith("& -- & -- \\\\") and "$-$0." in tex[4], "the paper's row labels; $<$0.001; -- for the reference")
+          and tex[-3].endswith("& -- \\\\") and "$-$0." in tex[4], "the paper's row labels; $<$0.001; -- for the reference")
     check(tt.fmt_p(0.04567) == "0.046" and tt.fmt_p(0.0004) == "$<$0.001" and tt.fmt_p(1.0) == "1.000"
           and tt.fmt_signed(-0.8) == "$-$0.80", "three decimals for p, two for medians, leading zeros")
+
+
+def check_smoothing():
+    print("5. smoothing_tests")
+    v = groups()
+    t = tt.smoothing_tests(v, 20).set_index("search")
+    check(list(t.index) == ["OODSelect", "Laplacian", "GTV"] and (t.n == 20).all() and (t.k == 20).all(),
+          "one row per search over its 20 best trials")
+    for name in t.index:
+        g = v[(v.search == name) & (v["rank"] < 20)]
+        a = g[~g.smoothing].set_index("rank").sort_index()
+        b = g[g.smoothing].set_index("rank").sort_index()
+        d = ((b.purity - b.r_te) - (a.purity - a.r_te)).to_numpy()
+        ok = t.loc[name, "n_raised"] == int((d > 0).sum()) and np.isclose(
+            t.loc[name, "p_raw"], wilcoxon(d, alternative="greater").pvalue)
+        check(ok, f"{name}: the trials smoothing raises and scipy's one-sided Wilcoxon on the paired differences")
+    p = t.p_raw.sort_values()
+    check(np.allclose(t.p_holm[p.index], np.maximum.accumulate(np.minimum(1, (3 - np.arange(3)) * p.to_numpy()))),
+          "Holm over the three searches")
+    same = v.copy()
+    for col in ("purity", "r_te"):
+        same.loc[same.smoothing, col] = same.loc[~same.smoothing, col].to_numpy()
+    check((tt.smoothing_tests(same, 20).p_raw == 1.0).all(), "no change with smoothing: p = 1, no error")
 
 
 def main() -> int:
@@ -130,6 +156,7 @@ def main() -> int:
     check_values()
     check_tests()
     check_latex()
+    check_smoothing()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

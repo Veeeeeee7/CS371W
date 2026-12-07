@@ -22,8 +22,8 @@ Two pools:
                  (graph.build_adjacency of their coordinates, k = 10)
 Scoring (Scorer): exactly region_match.run's treatment of a region: the same standardization and caliper eps,
 candidates only in test tiles that hold no point of the region, the same land cover, up to 5 matches; unmatched
-share and eta from region_match.set_row. Passing the real regions through it must reproduce the run's Table 3 rows
-exactly, and run() stops when it does not.
+share and eta from region_match.set_row. Passing the real regions through it must reproduce the run's Table
+tab:regions rows exactly, and run() stops when it does not.
 Draws: B = 1,000 per pool. Draw b makes one random region for every real region (of that region's size; the regions
 of one draw are drawn independently and may overlap), which gives one null value per region and one pooled value
 (the regions' matches stacked, as in the "All regions" row). Draw b of a pool uses its own generator,
@@ -64,6 +64,7 @@ DATA = Path("data/processed_v4")
 REPORTED_S, KNN = 500, 10
 SEED, B = 0, 1000
 POOLS = ("Other Zone A", "Zone AE")              # pool number = position here (it enters each draw's generator)
+POOL_NAMES = {"Other Zone A": "other Zone A", "Zone AE": "Zone AE"}    # as Table tab:regiontests heads them
 METRICS = ("eta", "unmatched")
 POOLED = -1                                      # the component id of the pooled row
 
@@ -186,8 +187,9 @@ def load(run_dir: Path, data_dir: Path = DATA) -> dict:
 
 
 def sanity(S: dict) -> dict:
-    """The real regions through the scorer against Table 3: region_match.run on the same context (every value must
-    be equal, bit for bit), and the stored match/table.csv (the same numbers after their round trip through CSV)."""
+    """The real regions through the scorer against Table tab:regions: region_match.run on the same context (every
+    value must be equal, bit for bit), and the stored match/table.csv (the same numbers after their round trip through
+    CSV)."""
     sc = S["scorer"]
     mine = pd.DataFrame(sc.rows({c: sc.zone_a(cols) for c, cols in S["members"].items()}))
     ref = rm.run(S["ctx"], S["mask"], S["members"])
@@ -298,23 +300,23 @@ def test_table(observed: pd.DataFrame, null: pd.DataFrame, names: dict) -> pd.Da
 
 
 def latex(t: pd.DataFrame) -> str:
-    """Two blocks (eta, unmatched share): per region and pooled, the observed value and, for each pool, the null
-    median with its 95% range and the p-value (Holm-adjusted across the regions; the pooled row's is uncorrected).
-    Two decimals for the shares, three for the p-values, leading zeros."""
+    """The paper's Table tab:regiontests: two blocks (label disagreement eta, unmatched share); per region and for
+    all regions, the observed value and, for each pool, the median of the random regions with their 95% range and
+    the p-value (Holm-adjusted across the regions; the All regions row's is uncorrected). Two decimals for the
+    shares, three for the p-values, leading zeros."""
     def p(x):
         return "$<$0.001" if x < 0.0005 else f"{x:.3f}"
-    head = (r"\textbf{Region} & \textbf{Observed} & \textbf{Null: other Zone A} & $\boldsymbol{p}$ & "
-            r"\textbf{Null: Zone AE} & $\boldsymbol{p}$ \\")
-    lines = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", head]
-    titles = dict(eta=r"$\eta$", unmatched="Unmatched share")
+    pools = " & ".join(rf"\multicolumn{{2}}{{c}}{{\textbf{{Random regions of {POOL_NAMES[x]}}}}}" for x in POOLS)
+    lines = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", rf" & & {pools} \\", r"\cmidrule(lr){3-4}\cmidrule(l){5-6}",
+             r"\textbf{Region} & \textbf{Observed} & \textbf{Median [95\% range]} & $\boldsymbol{p}$ & "
+             r"\textbf{Median [95\% range]} & $\boldsymbol{p}$ \\"]
+    titles = dict(eta=r"Label disagreement $\eta$", unmatched="Unmatched share")
     for metric in METRICS:
         lines += [r"\midrule", rf"\multicolumn{{6}}{{@{{}}l}}{{\textit{{{titles[metric]}}}}} \\"]
         g = t[t.metric == metric]
         a = g[g.pool == POOLS[0]].reset_index(drop=True)
         e = g[g.pool == POOLS[1]].reset_index(drop=True)
         for (_, x), (_, y) in zip(a.iterrows(), e.iterrows()):
-            if x.kind == "pooled":
-                lines.append(r"\addlinespace")
             px, py = (x.p_raw, y.p_raw) if x.kind == "pooled" else (x.p_holm, y.p_holm)
             lines.append(f"{x.region} & {x.observed:.2f} & {x.null_median:.2f} [{x.null_lo:.2f}, {x.null_hi:.2f}] & "
                          f"{p(px)} & {y.null_median:.2f} [{y.null_lo:.2f}, {y.null_hi:.2f}] & {p(py)} \\\\")
@@ -329,7 +331,7 @@ def run(run_dir: Path, data_dir: Path = DATA, n_draws: int = B, jobs: int = 1, o
     out_dir = Path(out_dir) if out_dir else Path(run_dir) / "region_tests"
     san = sanity(S)
     if not san["check"]["ok"]:
-        raise SystemExit(f"STOP: the real regions through the scorer do not reproduce Table 3: {san['check']}")
+        raise SystemExit(f"STOP: the real regions through the scorer do not reproduce Table tab:regions: {san['check']}")
     names = dict(zip(S["comps"].component.astype(int), S["comps"].name))
     largest = max(len(v) for v in S["members"].values())
     for pool, g in S["graphs"].items():
@@ -365,7 +367,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     out = run(a.run, a.data, a.draws, a.jobs, a.out)
     s = out["summary"]
-    print(f"region_tests: {s['analyzed']}; sanity check ok (the scorer reproduces Table 3 exactly: {s['sanity']})")
+    print(f"region_tests: {s['analyzed']}; sanity check ok (the scorer reproduces Table tab:regions exactly: {s['sanity']})")
     print(f"  {s['draws']} draws per pool, seed {s['seed']}, {s['secs']} s on {s['jobs']} process(es); pools {s['pools']}")
     with pd.option_context("display.width", 250, "display.float_format", lambda x: f"{x:.4f}"):
         print(out["table"][["metric", "pool", "region", "n", "observed", "null_median", "null_lo", "null_hi",

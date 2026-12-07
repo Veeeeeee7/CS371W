@@ -5,14 +5,18 @@
 1. The paper's number formats: signed cells ($-$0.97, $+$0.84), Delta cells ($-$0.034, 0.017), shares, words.
 2. paper_tables finds each table's tabular block by its label; paper_check passes rows the paper has, fails the
    others, and lists the paper rows that were not generated; a phrase passes only when the paper contains it.
-3. The Table 2 block from a hand-made subsets table, row for row in the paper's format, at the mu of each loss that
+3. The Table tab:search block from a hand-made subsets table, row for row in the paper's format, at the mu of each loss that
    the run's manifest records (one mu per loss; a single number in the runs before 2026-11-17).
 4. The mu sweep table and the choice of mu: the manifest's rule applied to the run's own sweep, and whether it picks
    the run's mu.
-5. budget_numbers on a hand-made budget grid.
+5. budget_numbers on a hand-made budget grid: the Budget paragraph's counts and statements.
 6. Table tab:perf and its paragraph from a hand-made by_model_strength table (perf.py's columns): the rows in the
    paper's format, the numbers and phrases, the self-check against Table tab:shift; a commented-out table or
    sentence of the paper is not in the paper (strip_comments keeps an escaped \\%).
+7. Table tab:shift in the paper's layout; the numbers of the other paragraphs from hand-made run outputs (the three
+   sets' missing values and distances to the coast, the regions' land cover, the tests against random regions and
+   over the trials); a statement that does not hold on the run fails the paper check.
+8. On the stored 2026-11-17 run, when it exists: all seven tables, and every section of numbers.
 """
 from __future__ import annotations
 
@@ -39,8 +43,8 @@ def check_formats():
     check(pn.sgn(-0.9716) == "$-$0.97" and pn.sgn(0.838) == "$+$0.84" and pn.sgn(-0.5, tex=False) == "-0.50",
           "signed cells")
     check(pn.gap(-0.0338) == "$-$0.034" and pn.gap(0.0172) == "0.017", "Delta cells")
-    check(pn.share(0.7864) == "0.79" and pn.word(8) == "eight" and pn.tex_thousands(10000) == "10{,}000",
-          "shares, number words, math-mode thousands")
+    check(pn.share(0.7864) == "0.79" and pn.word(8) == "eight" and pn.thousands(96467) == "96,467"
+          and pn.cap("three") == "Three", "shares, number words, thousands, a capital first letter")
 
 
 MU = dict(laplacian=10, gtv=30)                 # the mu of each loss in the hand-made runs below
@@ -149,24 +153,41 @@ def check_mu():
           "no choice from an incomplete sweep, or from a run whose manifest names no rule")
 
 
+def budget_rows(ood_r=-0.95):
+    """A budget grid: OODSelect inverts the most and is the least coherent; with smoothing GTV is the most coherent,
+    its inversion weakens above 500, and the Laplacian's holds up to 2,500."""
+    rows = []
+    for search in pn.SEARCHES:
+        for sm in (False, True):
+            for b in BUDGETS:
+                if not sm:
+                    r = dict(OODSelect=ood_r, Laplacian=-0.85, GTV=-0.80)[search]
+                    pur = dict(OODSelect=0.1, Laplacian=0.5, GTV=0.7)[search]
+                else:
+                    r = dict(OODSelect=-0.90, Laplacian=-0.84 if b <= 2500 else -0.60,
+                             GTV=-0.80 if b <= 500 else -0.50)[search]
+                    pur = dict(OODSelect=0.4, Laplacian=0.8, GTV=0.9)[search]
+                rows.append(dict(search=search, smoothing=sm, S=b, mu=MU.get(search.lower(), 0), group="budget grid",
+                                 r_te=r, purity=pur))
+    return pd.DataFrame(rows)
+
+
+BUDGETS = [10, 20, 50, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 15000]
+
+
 def check_budgets():
     print("5. budget numbers")
-    budgets = [10, 20, 50, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 15000]
-    rows = []
-    for s_i, search in enumerate(pn.SEARCHES):
-        for sm in (False, True):
-            for b in budgets:
-                r = 0.5 if b == 15000 else (-0.2 if (sm and b < 50) else -0.8)
-                pur = 0.9 if search == "GTV" else 0.5
-                rows.append(dict(search=search, smoothing=sm, S=b, mu=MU.get(search.lower(), 0), group="budget grid",
-                                 r_te=r - (0.05 if search == "Laplacian" and sm else 0), purity=pur))
-    R = dict(subsets=pd.DataFrame(rows), zoo=dict(n_ood=17346), data=None)
-    bn = pn.budget_numbers(R)
-    check(bn["largest_all_invert"] == 10000 and bn["plain_all_invert_to_10000"] and bn["smoothed_from"] == 50,
-          "inverts up to 10,000 alone, from 50 with smoothing")
-    check(bn["none_inverts_at_largest"] and round(bn["largest_share"], 2) == 0.86 and all(bn["gtv_most_coherent"]),
-          "none inverts at 15,000 (86% of Zone A); GTV the most coherent")
-    check(np.isclose(bn["gtv_vs_lap_sm"][0], 0.05), "GTV + smoothing inverts 0.05 less than the Laplacian + smoothing")
+    bn = pn.budget_numbers(dict(subsets=budget_rows(), zoo=dict(n_ood=17346), data=None))
+    check(bn["budgets"] == BUDGETS and bn["pairs"] == 39 and bn["ood_strongest_lowest"] == (True, True, True),
+          "13 budgets, 39 pairs; OODSelect inverts the most with the lowest purity, alone and + smoothing")
+    check(bn["raises_purity"] == 39 and bn["raises_r_te"] == 33,
+          "smoothing raises purity in every pair and corr_te in 33 (not GTV's up to 500)")
+    check(bn["gtv_sm_highest_from_250"] and bn["gtv_sm_weakens_above_500"] and bn["lap_sm_holds_to"] == 2500
+          and bn["lap_sm_lower_purity"], "GTV + smoothing the most coherent, weaker above 500; the Laplacian's "
+                                         "inversion holds to 2,500")
+    other = pn.budget_numbers(dict(subsets=budget_rows(ood_r=-0.82), zoo=dict(n_ood=17346), data=None))
+    check(other["ood_strongest_lowest"][0] is False, "a weaker OODSelect is not the strongest inversion")
+    check(pn.budget_numbers(dict(subsets=budget_rows().iloc[1:])) is None, "an incomplete grid gives no numbers")
 
 
 def strength_table() -> pd.DataFrame:
@@ -196,18 +217,19 @@ def check_perf():
           and lines[4] == r"Weakest & $-$0.020 & 0.028 & 0.050 \\" and lines[7] == r"Strongest & 0.058 & 0.057 & 0.108 \\"
           and lines[8] == r"\midrule" and lines[9] == r"All models & 0.017 & 0.029 & 0.068 \\",
           "the rows in the paper's format, all models after a rule")
-    items = {i["label"]: i for i in pn.perf_items(R["perf_strength"], lambda label, value, phrase=None, raw=None:
-                                                  dict(label=label, value=value, phrase=phrase))}
+    items = {i["label"]: i for i in pn.perf_items(R["perf_strength"], ITEM, CLAIM)}
     phrases = [i["phrase"] for i in items.values() if i["phrase"]]
-    check("only 40\\% of its models are less accurate there" in phrases
-          and "it does lose 0.028 AUROC and 0.050 F1" in phrases
-          and "The strongest quartile loses 0.058 accuracy, 0.057 AUROC, and 0.108 F1" in phrases
-          and "all 72 of its models do worse on Zone A in every metric" in phrases
-          and "Holm's correction over the four quartiles, $p\\leq0.022$" in phrases
-          and "ID accuracy rises from 0.770 in the second quartile to 0.825 in the strongest" in phrases,
-          "the paragraph's phrases")
+    check("Only 40\\% of the weakest quartile's models are less accurate on Zone A" in phrases
+          and "all 72 of the strongest quartile's models do worse there in every metric" in phrases
+          and "The strongest is the only quartile whose shift is significant in all three metrics ($p\\leq0.022$"
+          in phrases
+          and "per-tile ID accuracy rises from 0.770 in the second quartile to 0.825 in the strongest, but accuracy "
+              "on Zone A stays near 0.77" in phrases
+          and "The accuracy shift grows with the strength of the models" in phrases
+          and "the strongest quartile shifts the most in all three metrics" in phrases
+          and "each quartile of the 290 models" in phrases, "the paragraph's phrases")
     sig = [i for k, i in items.items() if k.startswith("quartiles significant")][0]
-    check(sig["value"] == "Strongest", f"significant in all three metrics after Holm: {sig['value']}")
+    check(sig["value"] == "Strongest; 0.0220", f"significant in all three metrics after Holm: {sig['value']}")
     shift = dict(metrics={m: dict(tile_id=0.762, tile_ood=0.744, tile_delta=d, wilcoxon_p=0.01, n_tiles=n)
                           for m, d, n in (("acc", 0.0172, 27), ("auc", 0.0292, 25), ("f1", 0.0676, 27))},
                  palm_beach=dict(tile="30_10", county_fips="12099"))
@@ -220,14 +242,93 @@ def check_perf():
     body = "\n".join(f"% {x}" for x in t["tex"].splitlines())
     tex = ("\\begin{table}\n% \\begin{tabular}{l}\n% x\n% \\end{tabular}\n\\end{table}\n"
            "\\begin{table}[t]\n" + body + "\n% \\label{tab:perf}\n\\end{table}\n"
-           "% The strongest quartile loses 0.058 accuracy, 0.057 AUROC, and 0.108 F1.\n"
-           "Kept: only 40\\% of its models are less accurate there % a comment\n")
+           "% while all 72 of the strongest quartile's models do worse there in every metric.\n"
+           "Kept: Only 40\\% of the weakest quartile's models are less accurate on Zone A % a comment\n")
     res = {w: st for w, st, _ in pn.paper_check([t], [("perf", list(items.values()))], tex)}
     check(res.get("tab:perf") == "NOT IN PAPER", "a commented-out table is not in the paper")
-    check(res.get("perf: strongest quartile: accuracy, AUROC, F1 Delta") == "FAIL"
+    check(res.get("perf: strongest quartile: models; share worse on Zone A (accuracy, AUROC, F1)") == "FAIL"
           and res.get("perf: weakest quartile: accuracy Delta; share of its models less accurate on Zone A") == "PASS",
           "a commented-out sentence fails; text before a comment, with an escaped \\%, passes")
     check(pn.strip_comments("95\\% CI % note\n% gone\nkeep") == "95\\% CI \n\nkeep", "strip_comments")
+
+
+def ITEM(label, value, phrase=None, raw=None):
+    return dict(label=label, value=value, phrase=phrase)
+
+
+def CLAIM(label, ok, text):
+    return ITEM(label, "holds" if ok else "DOES NOT HOLD", text if ok else f"[does not hold on this run] {text}")
+
+
+SHIFT = dict(n_models=290, metrics=dict(
+    acc=dict(pooled_delta=-0.0338, tile_id=0.7617, tile_ood=0.7444, tile_delta=0.0172, ci_delta=(-0.0419, 0.0763),
+             n_tiles=27),
+    auc=dict(pooled_delta=-0.0381, tile_id=0.8173, tile_ood=0.7881, tile_delta=0.0292, ci_delta=(-0.0378, 0.0962),
+             n_tiles=25),
+    f1=dict(pooled_delta=-0.0161, tile_id=0.7226, tile_ood=0.6550, tile_delta=0.0676, ci_delta=(-0.0081, 0.1432),
+            n_tiles=27)))
+
+
+def check_other():
+    print("7. Table tab:shift, and the numbers of the other paragraphs")
+    t = pn.table_shift(dict(shift=SHIFT))["tex"].splitlines()
+    check(t[0] == r"\begin{tabular}{@{}lcccc@{}}" and t[2] == r" & \textbf{Pooled} & \multicolumn{3}{c}{\textbf{Per tile}} \\"
+          and t[6] == r"Accuracy & $-$0.034 & 0.762 & 0.744 & 0.017 [$-$0.042, 0.076] \\"
+          and t[8] == r"F1 & $-$0.016 & 0.723 & 0.655 & 0.068 [$-$0.008, 0.143] \\" and len(t) == 11,
+          "tab:shift: pooled Delta, then per tile ID, OOD and Delta [95% CI], one row per metric")
+    check(pn.p_text(0.0004) == "$p<0.001$" and pn.p_text(0.01199) == "$p=0.012$" and pn.pow10(1e-6) == "10^{-6}"
+          and pn.pow10(100.0) == "10^{2}" and pn.pow10(1.0) == "1" and pn.series(["a", "b", "c"]) == "a, b, and c"
+          and pn.minor("3.12.2") == "3.12", "p-values, powers of ten, lists, versions as the paper writes them")
+    f = pd.DataFrame(dict(set=["Train"] * 4 + ["ID test"] * 2 + ["OOD"] * 2, point_id=range(8),
+                          landcover=[21, 22, 90, 82, 90, 21, 42, 81],
+                          hand=[1.0, np.nan, 1.0, 1.0, np.nan, 1.0, 1.0, 1.0],
+                          log10_dist_coast=[3.0, 3.0, 4.0, 4.0, 5.0, 5.0, 4.0, 5.0]))
+    st = pn.set_stats(dict(figure1=f))
+    check(st["missing"]["hand"] == 0.25 and st["missing"]["landcover"] == 0 and st["any_missing"] == 0.25
+          and st["any_missing_by_set"] == {"Train": 0.25, "ID test": 0.5, "OOD": 0.0}
+          and np.isclose(st["coast_km"]["Train"], 5.5) and np.isclose(st["coast_km"]["ID test"], 100)
+          and st["developed"]["Train"] == 0.5, "the three sets: missing shares, median distance to the coast, developed land")
+    pts = pd.DataFrame(dict(component_name=["W"] * 4 + ["V"] * 3 + ["C"] * 2 + ["X"], in_component=[True] * 9 + [False],
+                            label=[0, 0, 0, 1, 1, 1, 0, 1, 1, 1], landcover=[90, 95, 90, 42, 90, 90, 81, 82, 82, 90]))
+    g = pn.gis_numbers(dict(region_points=pts))
+    check(g["points"] == 9 and g["regions"] == 3 and g["wetland"] == dict(names=["V", "W"], points=7)
+          and g["other"] == dict(names=["C"], points=2) and g["nonflood"]["W"] == 3 and g["crops"]["C"] == 1.0,
+          "the regions: wetland regions by their majority land cover, non-flood points, crops")
+    rows = []
+    for pool in ("Other Zone A", "Zone AE"):
+        for metric in ("eta", "unmatched"):
+            for name, kind, obs, med, p_raw, p_holm in (("A", "region", 0.6, 0.3, 0.01, 0.02), ("B", "region", 0.4, 0.3, 0.3, 0.3),
+                                                        ("All regions", "pooled", 0.5, 0.3, 0.004, np.nan)):
+                if metric == "unmatched":
+                    obs, med, p_raw, p_holm = 0.0, 0.03, 1.0, (np.nan if kind == "pooled" else 1.0)
+                rows.append(dict(pool=pool, metric=metric, region=name, kind=kind, observed=obs, null_median=med,
+                                 p_raw=p_raw, p_holm=p_holm))
+    rt = pn.region_test_numbers(dict(region_tests=pd.DataFrame(rows), region_tests_summary=dict(draws=1000, knn=10)))
+    check(rt["eta_significant_both"] == ["A"] and rt["eta_above_both"] == 2 and rt["unmatched_p_min"] == 1.0
+          and rt["eta_pooled_p"] == {"Other Zone A": 0.004, "Zone AE": 0.004}, "the tests against random regions")
+    tt = pd.DataFrame(dict(k=["20", "20", "10"], search=["GTV", "OODSelect", "GTV"], smoothing=[True, False, True],
+                           r_te_median=[-0.69, -0.97, -0.5], p_holm=[np.nan, 1e-7, np.nan]))
+    tn = pn.trial_numbers(dict(trial_tests=tt, trial_summary=dict(k=20, gtv_smoothing_r_te_negative=20, n=20)))
+    check(tn == dict(k=20, n_tests=1, p_max=1e-7, negative=20, n=20, r_te_median=-0.69), "the trial tests at K = 20")
+    secs = [("x", [CLAIM("true", True, "holds here"), CLAIM("false", False, "holds here")])]
+    res = [st_ for _, st_, _ in pn.paper_check([], secs, "It holds here.")]
+    check(res == ["PASS", "FAIL"], "a statement that does not hold on the run fails, even when the paper says it")
+
+
+def check_stored():
+    print("8. the stored 2026-11-17 run")
+    run = Path("results/2026-11-17")
+    if not (run / "manifest.json").exists():
+        print(f"  skip  {run} is not on this machine")
+        return
+    R = pn.load(run)
+    tabs = [t["label"] for t in pn.tables(R)]
+    check(tabs == ["tab:shift", "tab:search", "tab:regions", "tab:perf", "tab:models", "tab:trialtests",
+                   "tab:regiontests"], f"the seven tables: {tabs}")
+    secs = pn.numbers(R)
+    check(len(secs) == 15 and all(items for _, items in secs), f"{len(secs)} sections of numbers, none empty")
+    bad = [i["label"] for _, items in secs for i in items if (i.get("phrase") or "").startswith("[does not hold")]
+    check(not bad, f"every statement holds on the run ({len(bad)} do not: {bad[:3]})")
 
 
 def main() -> int:
@@ -236,6 +337,8 @@ def main() -> int:
     check_mu()
     check_budgets()
     check_perf()
+    check_other()
+    check_stored()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

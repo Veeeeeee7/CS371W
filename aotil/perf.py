@@ -32,7 +32,7 @@
                    must equal shift/summary.json.
 
 Writes <run>/perf/: label_shift.csv, label_shift_per_tile.csv, label_shift_strict_ties.csv, tab_label_shift.tex
-(the layout of the paper's Table 1), subset_class_share.csv, runtime.csv, by_model_strength.csv (make_paper.py turns
+(the layout of Table tab:shift), subset_class_share.csv, runtime.csv, by_model_strength.csv (make_paper.py turns
 it into tab_perf.tex and a section of numbers.md). Command line: .venv/bin/python aotil/perf.py --run results/2026-11-17
 """
 from __future__ import annotations
@@ -135,7 +135,7 @@ def label_shift(z, tile_id: np.ndarray, tie_to_class0: bool = True) -> dict:
 
 
 def latex_label_shift(table: pd.DataFrame) -> str:
-    """Recall and specificity in the layout of the paper's Table 1 (tab:shift): one row per metric with the pooled
+    """Recall and specificity in the layout of Table tab:shift: one row per metric with the pooled
     Delta, then per tile the ID value, the OOD value and Delta with its 95% interval."""
     def share(x):
         return f"{x:.3f}"
@@ -265,7 +265,7 @@ def run(run_dir: Path, dataset: Path = DATASET, out_dir: Path | None = None) -> 
     tile_id = ds.loc[np.asarray(z["point_id_id"]).astype(str), "tile_50km"].astype(str).to_numpy()
     ls = label_shift(z, tile_id)
     strict = label_shift(z, tile_id, tie_to_class0=False)["table"]
-    # shift.py's averaging: the accuracy row must be the run's own Table 1.
+    # shift.py's averaging: the accuracy row must be the run's own Table tab:shift.
     ref = json.loads((run_dir / "shift" / "summary.json").read_text())["metrics"]["acc"]
     acc = ls["table"][ls["table"].metric == "acc"].iloc[0]
     gap = max(abs(acc.pooled_delta - ref["pooled_delta"]), abs(acc.tile_delta - ref["tile_delta"]),

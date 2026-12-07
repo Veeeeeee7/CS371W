@@ -6,7 +6,7 @@ Stages (each resumable: a finished unit is skipped unless --force; each skippabl
            duplicate models, keep N = 290; score them on the ID (Zone AE) and OOD (Zone A) test points
   data     the data numbers of Data Construction and Figure 1: set sizes and flood shares, missing values, model
            inputs, tile counts (50 km and 110 km), variogram ranges, the median 10-NN distance, Figure 1's points
-  shift    Table 1: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach,
+  shift    Table tab:shift: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach,
            corr_te on all Zone A test points
   search   the subset searches, one single-threaded process each, --jobs at a time: OODSelect, the Laplacian and
            GTV, each loss at its chosen mu (MU below: Laplacian 10, GTV 30), at the 13 budgets S = 10 ... 15,000
@@ -16,7 +16,7 @@ Stages (each resumable: a finished unit is skipped unless --force; each skippabl
            correlation, components, purity
   regions  the components of GTV + smoothing at S = 500 and its chosen mu (the analyzed method) and their county
            names
-  match    Table 3: caliper matching of each region, all regions, Other Zone A and the Zone AE baseline
+  match    Table tab:regions: caliper matching of each region, all regions, Other Zone A and the Zone AE baseline
   all      every stage in the order zoo, data, shift, search, smooth, regions, match
 
 Writes (under --out, default results/<today>): zoo/, data/, shift/, search/<unit>/, smooth/, regions/, match/ and
@@ -78,7 +78,7 @@ MU = {"laplacian": 10, "gtv": 30}
 REPORTED_S = 500
 KNN, C_MIN = 10, 20
 TRIALS, MAX_STEPS, PATIENCE, SEED = 100, 50_000, 500, 0
-ANALYZED = ("gtv", MU["gtv"], REPORTED_S, True)     # GTV + smoothing at S = 500: the regions of Table 3
+ANALYZED = ("gtv", MU["gtv"], REPORTED_S, True)     # GTV + smoothing at S = 500: the regions of Table tab:regions
 STAGES = ("zoo", "data", "shift", "search", "smooth", "regions", "match")
 SEARCH_NAMES = {"oodselect": "OODSelect", "laplacian": "Laplacian", "gtv": "GTV"}
 # Seconds per search, measured on the 2026-11-07 run (Apple M4 Pro, 8 searches at a time, both losses at mu 3), for
