@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Run every computation behind the paper's Experiments and Analysis into one run folder.
+"""Run every computation behind the paper's Experiments, Analysis and appendix into one run folder.
 
 Stages (each resumable: a finished unit is skipped unless --force; each skippable with --stage):
   zoo      fit the 369 settings of the model grids on the Zone AE training points, drop 1 degenerate and 78
            duplicate models, keep N = 290; score them on the ID (Zone AE) and OOD (Zone A) test points
-  data     the data numbers of Data Construction and Figure 1: set sizes and flood shares, missing values, model
-           inputs, tile counts (50 km and 110 km), variogram ranges, the median 10-NN distance, Figure 1's points
-  shift    Table tab:shift: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, Palm Beach,
-           corr_te on all Zone A test points
+  data     the data numbers of Data Construction and Figure fig:data: set sizes and flood shares, missing values,
+           model inputs, tile counts (50 km and 110 km), variogram ranges, the median 10-NN distance, the figure's
+           points (figure1.parquet)
+  shift    Table tab:shift: pooled and per-tile accuracy, AUROC and F1, t-intervals, Wilcoxon + Holm, corr_te on all
+           Zone A test points
   search   the subset searches, one single-threaded process each, --jobs at a time: OODSelect, the Laplacian and
            GTV, each loss at its chosen mu (MU below: Laplacian 10, GTV 30), at the 13 budgets S = 10 ... 15,000
            (39 searches), and the mu sweep at S = 500 (each loss at the other 8 values of mu in {0.01, 0.03, 0.1,
@@ -17,18 +18,22 @@ Stages (each resumable: a finished unit is skipped unless --force; each skippabl
   regions  the components of GTV + smoothing at S = 500 and its chosen mu (the analyzed method) and their county
            names
   match    Table tab:regions: caliper matching of each region, all regions, Other Zone A and the Zone AE baseline
-  all      every stage in the order zoo, data, shift, search, smooth, regions, match
+  trial_tests  Table tab:trialtests and the Ablation's test: purity and corr_te over the 20 best trials of each
+           S = 500 search, alone and + smoothing (aotil/trial_tests.py; writes tests/)
+  perf     Table tab:perf: the per-tile shift of each quarter of the models by ID accuracy, and the run times of the
+           appendix (aotil/perf.py)
+  region_tests  Table tab:regiontests: each region against 1,000 random regions of the same size in Zone AE and in
+           the rest of Zone A (aotil/region_tests.py, --jobs processes)
+  all      every stage in the order zoo, data, shift, search, smooth, regions, match, trial_tests, perf, region_tests
 
-Writes (under --out, default results/<today>): zoo/, data/, shift/, search/<unit>/, smooth/, regions/, match/ and
-manifest.json (git commit, settings, seeds, package versions, timings, input hashes). Logs go to
-logs/<run folder name>/ (run_experiments.log and one log per search). make_paper.py then turns the run folder into
-the paper's tables, numbers and figures; export_components.py exports the regions for GIS.
+Writes (under --out, default results/<today>): zoo/, data/, shift/, search/<unit>/, smooth/, regions/, match/, tests/,
+perf/, region_tests/ and manifest.json (git commit, settings, seeds, package versions, timings, input hashes). Logs
+go to logs/<run folder name>/ (run_experiments.log and one log per search). make_paper.py then turns the run folder
+into the paper's tables, figures and numbers; export_components.py exports the regions for GIS.
 
 Examples:
   .venv/bin/python run_experiments.py --dry-run                      # the plan and its estimated time
   caffeinate -i .venv/bin/python run_experiments.py --stage all      # everything into results/<today>
-  .venv/bin/python run_experiments.py --stage all --out results/2026-11-12-pilot \\
-      --only oodselect_S500 laplacian_mu10_S500 gtv_mu30_S500         # the pilot: only the three S = 500 searches
   .venv/bin/python run_experiments.py --stage search smooth --jobs 6  # resume the searches, then smooth
   .venv/bin/python run_experiments.py --stage shift --force           # redo one stage
 """
@@ -68,27 +73,27 @@ DATA = Path("data/processed_v4")
 COUNTIES = Path("data/interim/gis/counties_FL.parquet")
 BUDGETS = (10, 20, 50, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 15000)
 MU_GRID = (0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100)
-# mu of each loss in every main result (the S = 500 searches, the budget grid, the regions and their matching). It is
-# chosen from the trade-off between inversion and coherence on the validation models, never from r_te: rule MU_RULE of
-# aotil/mu_select.py on the mu sweep at S = 500 of results/2026-11-12, written to MU_CHOICE. To change it, rerun
-# mu_select.py and copy its choice here; a run stops when MU and MU_CHOICE disagree.
-MU_RULE = "R1"
-MU_CHOICE = Path("results/2026-11-17/mu_select/choice.json")
+# mu of each loss in every main result (the S = 500 searches, the budget grid, the regions and their matching): the
+# paper's "Regularization weight" choice, from the trade-off between inversion and coherence on the validation models,
+# never from r_te (aotil/mu_select.py on the mu sweep at S = 500, which every run also holds; make_paper.py applies the
+# rule to the run's own sweep and reports whether it picks MU).
 MU = {"laplacian": 10, "gtv": 30}
 REPORTED_S = 500
 KNN, C_MIN = 10, 20
 TRIALS, MAX_STEPS, PATIENCE, SEED = 100, 50_000, 500, 0
 ANALYZED = ("gtv", MU["gtv"], REPORTED_S, True)     # GTV + smoothing at S = 500: the regions of Table tab:regions
-STAGES = ("zoo", "data", "shift", "search", "smooth", "regions", "match")
+STAGES = ("zoo", "data", "shift", "search", "smooth", "regions", "match", "trial_tests", "perf", "region_tests")
+STAGE_DIRS = {"trial_tests": "tests"}                # a stage writes into the folder of its name, except these
 SEARCH_NAMES = {"oodselect": "OODSelect", "laplacian": "Laplacian", "gtv": "GTV"}
-# Seconds per search, measured on the 2026-11-07 run (Apple M4 Pro, 8 searches at a time, both losses at mu 3), for
-# --dry-run and the progress line's estimate. The mu sweep uses the S = 500 time of its loss.
+# Seconds per search, measured on an Apple M4 Pro (8 searches at a time), for --dry-run and the progress line's
+# estimate. The mu sweep uses the S = 500 time of its loss.
 EST_SECS = {
     "oodselect": dict(zip(BUDGETS, (100, 158, 204, 262, 297, 271, 312, 284, 318, 1166, 1350, 356, 1989))),
     "laplacian": dict(zip(BUDGETS, (114, 183, 258, 273, 333, 611, 777, 963, 1379, 1330, 1798, 1432, 1753))),
     "gtv": dict(zip(BUDGETS, (224, 232, 382, 579, 737, 520, 1011, 1260, 1350, 1495, 1476, 308, 763))),
 }
-EST_STAGE_SECS = dict(zoo=60, data=150, shift=30, smooth=60, regions=10, match=60)
+EST_STAGE_SECS = dict(zoo=60, data=150, shift=30, smooth=60, regions=10, match=60, trial_tests=60, perf=10,
+                      region_tests=60)
 
 
 # ------------------------------------------------------------------ small helpers
@@ -195,7 +200,6 @@ class Run:
         self.zoo_dir = self.out / "zoo"
         self.settings = dict(state=STATE, protocol=PROTOCOL, train_dom=TRAIN_DOM, cell_seed=CELL_SEED, tag=TAG,
                              data=str(self.data_dir), budgets=list(BUDGETS), mu_grid=list(MU_GRID), mu=dict(MU),
-                             mu_rule=MU_RULE, mu_choice=mu_choice(),
                              reported_S=REPORTED_S, knn=KNN, c=C_MIN, trials=a.trials, max_steps=a.max_steps,
                              patience=a.patience, search_seed=SEED, budget_penalty="squared",
                              lambda_range=[1e-6, 1e2], lr_range=[1e-2, 1e2], eta_min_range=[1e-3, 1.0],
@@ -241,19 +245,6 @@ class Run:
 
 
 # ------------------------------------------------------------------ the search plan
-def mu_choice() -> dict:
-    """What MU_CHOICE (mu_select.py's choice.json) says, for the manifest; a run stops when it disagrees with MU."""
-    if not MU_CHOICE.exists():
-        return dict(file=str(MU_CHOICE), found=False)
-    choice = json.loads(MU_CHOICE.read_text())
-    chosen = {k: float(v) for k, v in choice["mu"].items()}
-    if choice["rule"] != MU_RULE or chosen != {k: float(v) for k, v in MU.items()}:
-        raise SystemExit(f"{MU_CHOICE} chose mu {chosen} by rule {choice['rule']}, but run_experiments.py has MU = {MU} "
-                         f"and MU_RULE = {MU_RULE!r}: copy the choice into run_experiments.py (or rerun mu_select.py)")
-    return dict(file=str(MU_CHOICE), found=True, rule=choice["rule"], mu=chosen, source=choice.get("source"),
-                sha256=sha256(MU_CHOICE))
-
-
 def search_plan() -> list[dict]:
     """The 55 searches: the budget grid (OODSelect, and each loss at its chosen mu, at 13 budgets), then the mu sweep
     at S = 500 (each loss at every mu of MU_GRID but its chosen one, which the grid has)."""
@@ -389,13 +380,12 @@ def load_npz(run: Run):
 
 
 def stage_shift(run: Run, a) -> None:
-    import regions
     import shift
     t0 = time.time()
     z, models = load_npz(run)
-    ds = pd.read_parquet(run.dataset, columns=["point_id", "tile_50km", "meta_point_county"])
+    ds = pd.read_parquet(run.dataset, columns=["point_id", "tile_50km"])
     ds = ds.astype({"point_id": str}).set_index("point_id")
-    out = shift.shift(z, models, ds, regions.county_names(run.counties))
+    out = shift.shift(z, models, ds)
     sdir = run.out / "shift"
     sdir.mkdir(parents=True, exist_ok=True)
     out["per_tile"].to_csv(sdir / "per_tile.csv", index=False)
@@ -605,6 +595,41 @@ def stage_match(run: Run, a) -> None:
         f"{pooled.eta:.3f}; baseline {base.unmatched:.3f} / {base.eta:.3f} -> {mdir}")
 
 
+def stage_trial_tests(run: Run, a) -> None:
+    import trial_tests
+    t0 = time.time()
+    run.require(run.out / "smooth" / "subsets.csv", stage="smooth")
+    out = trial_tests.run(run.out)
+    run.mark("trial_tests", time.time() - t0)
+    s, t = out["summary"], out["table"]
+    p = t.p_holm.dropna()
+    log(f"trial_tests: {s['k']} best trials per search; GTV + smoothing has the higher purity, largest Holm p "
+        f"{p.max():.1e}; {s['gtv_smoothing_r_te_negative']} of its {s['n']} trials invert -> {out['out']}")
+
+
+def stage_perf(run: Run, a) -> None:
+    import perf
+    t0 = time.time()
+    run.require(run.out / "shift" / "summary.json", stage="shift")
+    out = perf.run(run.out, run.dataset)
+    run.mark("perf", time.time() - t0)
+    acc = out["by_strength"][out["by_strength"].metric == "acc"]
+    log(f"perf: per-tile accuracy Delta by quarter (weakest first) "
+        f"{', '.join(f'{x:+.3f}' for x in acc.delta.iloc[:4])} -> {out['out']}")
+
+
+def stage_region_tests(run: Run, a) -> None:
+    import region_tests
+    t0 = time.time()
+    run.require(run.out / "match" / "table.csv", stage="match")
+    out = region_tests.run(run.out, run.data_dir, jobs=a.jobs)
+    run.mark("region_tests", time.time() - t0, draws=out["summary"]["draws"])
+    t = out["table"]
+    eta = t[(t.metric == "eta") & (t.kind == "pooled")].set_index("pool").p_raw
+    log(f"region_tests: {out['summary']['draws']:,} random regions per region and pool; pooled eta p "
+        f"{', '.join(f'{k} {v:.3f}' for k, v in eta.items())} -> {out['out']}")
+
+
 # ------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -613,7 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", default=f"results/{dt.date.today():%Y-%m-%d}",
                     help="run folder (default results/<today>)")
     ap.add_argument("--jobs", type=int, default=default_jobs(),
-                    help="searches at a time, one single-threaded process each (default: performance cores - 2)")
+                    help="searches at a time, one single-threaded process each, and the processes of region_tests "
+                         "(default: performance cores - 2)")
     ap.add_argument("--only", nargs="+", metavar="PATTERN",
                     help="only the searches whose names match (shell patterns, e.g. '*_S500' or gtv_mu30_S500)")
     ap.add_argument("--dry-run", action="store_true", help="print what would run and its estimated time")
@@ -694,12 +720,18 @@ def run_stages(run: Run, a, stages: list[str], units: list[dict]) -> int:
             stage_regions(run, a)
         elif st == "match":
             stage_match(run, a)
+        elif st == "trial_tests":
+            stage_trial_tests(run, a)
+        elif st == "perf":
+            stage_perf(run, a)
+        elif st == "region_tests":
+            stage_region_tests(run, a)
     planned = search_plan()
     complete = (all(run.stage_done(s) for s in STAGES)
                 and len(finished_searches(run, planned)) == len(planned))
     run.save(complete=complete)
     log(f"finished in {fmt_secs(time.time() - t_all)}. Wrote {run.out}: "
-        + ", ".join(f"{s}/" for s in stages) + " and manifest.json"
+        + ", ".join(f"{STAGE_DIRS.get(s, s)}/" for s in stages) + " and manifest.json"
         + ("" if complete else " (the run is not complete yet: some stages or searches are missing)"))
     log(f"next: .venv/bin/python make_paper.py --run {run.out}")
     return 0

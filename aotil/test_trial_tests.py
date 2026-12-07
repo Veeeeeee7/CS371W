@@ -6,9 +6,9 @@
 2. trial_values on a small graph: the best trial's subset is the top-S mask of its weights, the smoothed one
    subsets.smooth's; purity and the correlations are graph.purity's and subsets.probit_r's.
 3. tests on hand-made groups: Mann-Whitney against the four other searches, Wilcoxon (paired by trial) against GTV
-   alone, the reference row without a test, Holm's correction, K = the best K trials and "all".
-4. The LaTeX table in the paper's layout (Table tab:trialtests): two decimals for the medians, the Holm p with three
-   decimals, $<$0.001, leading zeros.
+   alone, the reference row without a test, Holm's correction; k keeps the k best trials of each search.
+4. Table tab:trialtests from these tests (paper_numbers.latex_trialtests): two decimals for the medians, the Holm p
+   with three decimals, $<$0.001, leading zeros.
 5. smoothing_tests: smoothing's paired gain in purity - corr_te over the K best trials of each search, the trials it
    raises, the one-sided Wilcoxon p (scipy's on the same differences) and Holm over the three searches.
 """
@@ -23,6 +23,7 @@ from scipy.stats import mannwhitneyu, wilcoxon
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import graph  # noqa: E402
+import paper_numbers as pn  # noqa: E402
 import subsets  # noqa: E402
 import trial_tests as tt  # noqa: E402
 
@@ -106,8 +107,7 @@ def check_tests():
     check(m == 5 and np.allclose(p.p_holm, expect) and (p.p_holm >= p.p_raw).all(), "Holm over the five tests")
     check(np.isclose(ref.purity_median, np.median(ours.purity)) and np.isclose(ref.purity_q1, np.percentile(ours.purity, 25))
           and int(ref.n_r_te_negative) == 20, "median, quartiles and the count of trials with corr_te < 0")
-    every = tt.tests(v, None)
-    check((every.n == 30).all() and (every.k == "all").all() and (tt.tests(v, 10).n == 10).all(), "K = 10 and all trials")
+    check((tt.tests(v, 10).n == 10).all() and (tt.tests(v, 10).k == 10).all(), "k = 10: the 10 best trials of each")
     flipped = v.copy()
     flipped.loc[(flipped.search == "GTV") & flipped.smoothing, "purity"] = 0.05
     worst = tt.tests(flipped, 20)
@@ -118,14 +118,14 @@ def check_tests():
 
 
 def check_latex():
-    print("4. the LaTeX table")
-    tex = tt.latex(tt.tests(groups(), 20)).splitlines()
+    print("4. Table tab:trialtests")
+    tex = pn.latex_trialtests(tt.tests(groups(), 20)).splitlines()
     check(tex[0] == r"\begin{tabular}{@{}lccc@{}}" and tex[1] == r"\toprule" and tex[-2] == r"\bottomrule" and len(tex) == 12
           and tex[2].endswith(r"& $\boldsymbol{p}$ \\"), "booktabs, six rows, one p column (Holm)")
     check(tex[4].startswith("OODSelect & 0.") and tex[5].startswith(r"\quad + smoothing & 0.") and "$<$0.001" in tex[4]
           and tex[-3].endswith("& -- \\\\") and "$-$0." in tex[4], "the paper's row labels; $<$0.001; -- for the reference")
-    check(tt.fmt_p(0.04567) == "0.046" and tt.fmt_p(0.0004) == "$<$0.001" and tt.fmt_p(1.0) == "1.000"
-          and tt.fmt_signed(-0.8) == "$-$0.80", "three decimals for p, two for medians, leading zeros")
+    check(pn.fmt_p(0.04567) == "0.046" and pn.fmt_p(0.0004) == "$<$0.001" and pn.fmt_p(1.0) == "1.000"
+          and pn.fmt_signed(-0.8) == "$-$0.80", "three decimals for p, two for medians, leading zeros")
 
 
 def check_smoothing():

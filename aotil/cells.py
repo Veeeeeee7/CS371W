@@ -5,7 +5,7 @@ Load a cell written by zoo.py.
 A cell is one model population (state, negative protocol, training zone, seed; the paper's is FL_band_AE_s0):
 the models trained on Zone AE, with their scores on the in-distribution (ID, Zone AE) and out-of-distribution
 (OOD, Zone A) points of the same held-out tiles. Inputs: <cells_dir>/<tag>.npz and <cells_dir>/<tag>_models.csv.
-Every stage reads cells through load_cell(cells_dir, tag).
+search.py reads its cell through load_cell(cells_dir, tag); the other stages load the npz directly.
 """
 from __future__ import annotations
 

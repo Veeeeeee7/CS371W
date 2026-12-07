@@ -13,7 +13,7 @@
 5. probit_r equals the search's torch loss; the Fisher interval; evaluate's fields.
 6. Region names: the county holding most of the points; when regions share a county, (north)/(south) or
    (west)/(east) along the axis on which their centres are farther apart in km (a tie stays west/east), and
-   "(k from north)" / "(k from west)" for three or more; the two Orange regions of the 2026-11-17 run.
+   "(k from north)" / "(k from west)" for three or more; the paper's two Orange regions.
 """
 from __future__ import annotations
 
@@ -208,7 +208,7 @@ def check_names():
     ew, ns = regions.spread_km([-81.031120, -81.065282], [28.557113, 28.367362])
     check(round(ew, 1) == 3.3 and round(ns, 1) == 21.1
           and sfx([-81.031120, -81.065282], [28.557113, 28.367362]) == {0: "north", 1: "south"},
-          f"the 2026-11-17 run's Orange regions: {ew:.1f} km east-west, {ns:.1f} km north-south -> north / south")
+          f"the paper's Orange regions: {ew:.1f} km east-west, {ns:.1f} km north-south -> north / south")
 
 
 def main() -> int:

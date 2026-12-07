@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
-"""The figure mu is chosen from (Figure fig:tradeoff): the score of rule R1 against mu at S = 500.
+"""Figure fig:tradeoff: the score that chooses mu, against mu at S = 500.
 
 One panel. The score of a search is the purity of its smoothed subset minus that subset's correlation on the 58
 validation models (purity - r_val), which is exactly what aotil/mu_select.py maximizes. One line per loss through the
 mu grid (log axis, every grid value is a tick). Higher is better: a more coherent subset and a stronger (more
-negative) inversion both raise the score. The chosen mu is not marked in the figure; the paper's caption names it.
+negative) inversion both raise the score. The chosen mu is not marked in the figure; Appendix B names it.
 The test models are not drawn, since the choice never reads them.
 
   draw(table, chosen, out, preview)   table: the run's subsets at S = 500 (search, mu, smoothing, r_val, purity);
                                       chosen: {"Laplacian": mu, "GTV": mu}, only checked to be on the grid
-Same fonts, colours and sizes as figures.py (the dataviz categorical slots 2-3 for the two losses, as there).
-make_paper.py calls it; on its own: .venv/bin/python aotil/fig_tradeoff.py --run results/2026-11-17
+Same fonts, colours and sizes as figures.py (its second and third series colours for the two losses).
+make_paper.py calls it.
 """
 from __future__ import annotations
 
-import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -35,7 +33,8 @@ MINUS = "\N{MINUS SIGN}"
 
 
 def scores(table: pd.DataFrame) -> pd.DataFrame:
-    """The smoothed searches at S = 500 with score = purity - r_val (rule R1's score), sorted by loss and mu."""
+    """The smoothed searches at S = 500 with score = purity - r_val (the score that chooses mu), sorted by loss and
+    mu."""
     t = table[table.S == REPORTED_S] if "S" in table.columns else table
     t = t[t.smoothing.astype(bool) & (t.mu > 0)].drop_duplicates(["search", "mu"])
     return t.assign(score=t.purity - t.r_val).sort_values(["search", "mu"])
@@ -74,22 +73,3 @@ def draw(table: pd.DataFrame, chosen: dict, out: Path, preview: Path | None = No
         fig.legend(handles=handles, loc="upper center", ncol=2, frameon=False, handlelength=2.2, columnspacing=1.4,
                    bbox_to_anchor=(0.56, 1.01))
         _save(fig, out, preview)
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, required=True, help="run folder (needs smooth/subsets.csv and manifest.json)")
-    ap.add_argument("--out", type=Path, help="PDF to write (default <run>/paper/figures/fig_tradeoff.pdf)")
-    a = ap.parse_args(argv)
-    mu = json.loads((a.run / "manifest.json").read_text())["settings"]["mu"]
-    if not isinstance(mu, dict):
-        mu = dict(laplacian=mu, gtv=mu)
-    out = a.out or a.run / "paper" / "figures" / "fig_tradeoff.pdf"
-    draw(pd.read_csv(a.run / "smooth" / "subsets.csv"), {"Laplacian": mu["laplacian"], "GTV": mu["gtv"]}, out,
-         out.with_suffix(".png"))
-    print(f"drew {out} and {out.with_suffix('.png')}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

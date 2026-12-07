@@ -3,23 +3,24 @@
 Run from the repo root: .venv/bin/python test_entry_points.py
 
 1. --help of each script exits 0 and shows its examples; run_experiments.py --dry-run lists the 55 searches.
-2. run_experiments.py --stage all with the three S = 500 searches at the chosen mu of each loss (2 trials, 60
-   steps): every stage writes its outputs and marks itself in manifest.json (git commit, settings with the mu of each
-   loss, package versions, input hashes, timings); the run is not "complete" (52 searches missing); a second call
-   skips every finished unit; a missing input names the stage to run.
-3. make_paper.py --no-copy on that run: Tables tab:shift, tab:search, tab:regions and tab:models as .tex blocks in
-   the paper's format, numbers.md with self-checks and the check against a paper file, the maps and feature figures;
-   the budget and trade-off figures are skipped (their searches are missing); the figure install keeps old versions
-   as figures/old/<name>_vN.
+2. run_experiments.py with every stage but region_tests, on the three S = 500 searches at the chosen mu of each loss
+   (2 trials, 60 steps): every stage writes its outputs and marks itself in manifest.json (git commit, settings with
+   the mu of each loss, package versions, input hashes, timings); trial_tests uses every trial of the short searches;
+   perf gives Table tab:perf's rows and the run times; the run is not "complete" (52 searches and region_tests
+   missing); a second call skips every finished unit; a missing input names the stage to run; region_tests stops on
+   this dataset, whose regions are larger than any connected piece of its pools.
+3. make_paper.py on that run: Tables tab:shift, tab:search, tab:regions, tab:perf, tab:models and tab:trialtests as
+   .tex blocks in the paper's layout (tab:regiontests waits for region_tests); numbers.md section by section, naming
+   the missing stage; the maps and feature figures; the budget and trade-off figures are skipped (their searches are
+   missing).
 4. export_components.py --method GTV+smoothing on that run: the folder and its zip, the GeoPackage layers and the CSVs
    with the documented columns, counts that agree with the run's Table tab:regions.
-5. The analysis modules on that run: trial_tests (the purity tests across trials), perf (recall and specificity
-   shift, class shares, runtimes, the shift by model strength) and region_tests (regions against random same-size
-   regions) write their tables; make_paper.py then adds Tables tab:perf and tab:trialtests.
+5. region_tests on that run, with each region cut to its first 15 points so that random regions of its size exist:
+   the scorer reproduces Table tab:regions; the draws, the test table and Table tab:regiontests.
 6. make_poster_figures.py on that run: the maps PDF; the two CSVs against the run's own numbers (the ID and OOD
    accuracy of the search's test models as the shift stage computes them, the OOD accuracy on the subset of GTV +
    smoothing, the trend lines fitted in probit space); GTV + smoothing in as many regions as regions/components.csv;
-   the label anchors (hand-placed for the 2026-11-17 regions, else one column east of the state, within its edges).
+   the label anchors (hand-placed for the paper's four regions, else one column east of the state, within its edges).
 """
 from __future__ import annotations
 
@@ -84,23 +85,25 @@ def check_pipeline(tmp: Path) -> Path:
     run = tmp / "run"
     units = main_units()
     gtv = units[2]
-    args = ["--stage", "all", "--out", str(run), "--logs", str(tmp / "logs"), "--data", str(data),
-            "--counties", str(data / "counties.parquet"), "--jobs", "3", "--trials", "2", "--max-steps", "60",
-            "--patience", "20", "--only", *units]
+    stages = [st for st in rx.STAGES if st != "region_tests"]
+    common = ["--out", str(run), "--logs", str(tmp / "logs"), "--data", str(data),
+              "--counties", str(data / "counties.parquet"), "--jobs", "3", "--trials", "2", "--max-steps", "60",
+              "--patience", "20"]
+    args = ["--stage", *stages, *common, "--only", *units]
     code, out = quiet(rx.main, args)
     man = json.loads((run / "manifest.json").read_text())
-    check(code == 0 and all(man["stages"][s]["status"] == "done" for s in rx.STAGES), "every stage done")
+    check(code == 0 and all(man["stages"][st]["status"] == "done" for st in stages), "every stage but region_tests done")
     check(man["git"]["commit"] and man["packages"]["torch"] and man["settings"]["trials"] == 2
           and any(k.endswith("dataset_FL.parquet") for k in man["inputs"]) and man["complete"] is False,
-          "manifest: commit, packages, settings, input hashes; not complete (52 searches missing)")
-    check(man["settings"]["mu"] == rx.MU and man["settings"]["mu_rule"] == rx.MU_RULE
-          and man["settings"]["analyzed"] == f"GTV + smoothing, mu {rx.MU['gtv']:g}, S 500",
-          f"manifest: the mu of each loss ({man['settings']['mu']}) and the rule that chose it")
+          "manifest: commit, packages, settings, input hashes; not complete (52 searches and region_tests missing)")
+    check(man["settings"]["mu"] == rx.MU and man["settings"]["analyzed"] == f"GTV + smoothing, mu {rx.MU['gtv']:g}, S 500",
+          f"manifest: the mu of each loss ({man['settings']['mu']})")
     files = ["zoo/FL_band_AE_s0.npz", "zoo/zoo.json", "data/data.json", "data/figure1.parquet",
              "data/variogram/features.csv", "shift/summary.json", "shift/per_tile.csv", "smooth/subsets.csv",
              "smooth/masks.npz", "regions/points.parquet", "regions/components.csv", "match/table.csv",
-             "match/pairs.parquet", "match/summary.json"] + [f"search/{u}/{f}" for u in units
-                                                            for f in ("result.json", "theta_trials.npy")]
+             "match/pairs.parquet", "match/summary.json", "tests/trial_tests.csv", "tests/smoothing_tests.csv",
+             "tests/trial_values.csv", "tests/summary.json", "perf/by_model_strength.csv", "perf/runtime.csv"] + [
+        f"search/{u}/{f}" for u in units for f in ("result.json", "theta_trials.npy")]
     missing = [f for f in files if not (run / f).exists()]
     check(not missing, f"every stage's outputs ({len(files)} files){': missing ' + str(missing) if missing else ''}")
     sub = pd.read_csv(run / "smooth" / "subsets.csv")
@@ -108,6 +111,14 @@ def check_pipeline(tmp: Path) -> Path:
     t = pd.read_csv(run / "match" / "table.csv")
     check(t.kind.tolist()[-3:] == ["pooled", "other", "baseline"] and (t.kind == "region").sum() >= 1,
           f"Table tab:regions rows: {(t.kind == 'region').sum()} regions, all regions, Other Zone A, baseline")
+    tt = pd.read_csv(run / "tests" / "trial_tests.csv")
+    ts = json.loads((run / "tests" / "summary.json").read_text())
+    check(len(tt) == 6 and (tt.n == 2).all() and int(tt.p_raw.notna().sum()) == 5 and ts["k"] == 20 and ts["n"] == 2
+          and len(pd.read_csv(run / "tests" / "smoothing_tests.csv")) == 3,
+          "trial_tests: six groups of every trial (the test run has 2, K = 20), five tests; smoothing's gain per search")
+    bs, rt = pd.read_csv(run / "perf" / "by_model_strength.csv"), pd.read_csv(run / "perf" / "runtime.csv")
+    check(len(bs) == 15 and rt.what.tolist() == ["search"] * 3 + ["smoothing stage"] and set(rt.unit[:3]) == set(units),
+          "perf: by model strength, 3 metrics x (4 quarters + all models); the three searches' and smoothing's times")
     log_ok = (tmp / "logs" / "run_experiments.log").exists() and (tmp / "logs" / "search" / f"{gtv}.log").exists()
     check(log_ok and f"search: done {gtv}" in out, "logs: the run's and one per search; progress lines")
     theta = np.load(run / "search" / gtv / "theta.npy")
@@ -125,41 +136,40 @@ def check_pipeline(tmp: Path) -> Path:
     except SystemExit as e:
         ok = "--stage zoo" in str(e)
     check(ok, "a missing cell names the stage to run (zoo)")
+    try:
+        quiet(rx.main, ["--stage", "region_tests", *common])
+        stopped = ""
+    except SystemExit as e:
+        stopped = str(e)
+    man = json.loads((run / "manifest.json").read_text())
+    check("no connected piece" in stopped and "region_tests" not in man["stages"],
+          "region_tests stops on this dataset (its regions are larger than any connected piece of its pools)")
     return run
 
 
 def check_make_paper(tmp: Path, run: Path):
     print("3. make_paper.py")
     import make_paper
-    paper = tmp / "paper.tex"
-    paper.write_text("We train 290 tabular models.\n")
-    code, out = quiet(make_paper.main, ["--run", str(run), "--no-copy", "--paper", str(paper),
-                                         "--counties", str(tmp / "data" / "counties.parquet")])
+    code, out = quiet(make_paper.main, ["--run", str(run), "--counties", str(tmp / "data" / "counties.parquet")])
     tabs = sorted(p.name for p in (run / "paper" / "tables").glob("*.tex"))
-    check(code == 0 and tabs == ["tab_models.tex", "tab_regions.tex", "tab_search.tex", "tab_shift.tex"],
-          f"the four tables: {tabs}")
+    check(code == 0 and tabs == ["tab_models.tex", "tab_perf.tex", "tab_regions.tex", "tab_search.tex",
+                                 "tab_shift.tex", "tab_trialtests.tex"] and "missing stages: region_tests" in out,
+          f"six tables {tabs}; tab:regiontests waits for region_tests")
     search = (run / "paper" / "tables" / "tab_search.tex").read_text().splitlines()
     check(search[0] == r"\begin{tabular}{@{}lccc@{}}" and search[4].startswith("All Zone A & ")
           and search[6].startswith(r"\quad + smoothing & ") and len(search) == 13, "tab_search in the paper's layout")
-    numbers = (run / "paper" / "numbers.md").read_text()
-    check("## Self-checks" in numbers and "## Against the paper" in numbers and "[FAIL] run settings" in numbers,
-          "numbers.md: self-checks (the test's 2 trials fail the settings check) and the paper check")
+    perf = (run / "paper" / "tables" / "tab_perf.tex").read_text().splitlines()
+    check(perf[4].startswith("Weakest & ") and len(perf) == 12, "tab_perf in the paper's layout")
+    numbers = (run / "paper" / "numbers.md").read_text().splitlines()
+    items = [x for x in numbers if x.startswith("- ")]
+    check(numbers[0].startswith("# The numbers of the paper's text") and any(x.startswith("## ") for x in numbers)
+          and "Missing stages (their numbers are left out): region_tests." in numbers
+          and items and all(": **" in x and x.endswith("**") for x in items),
+          f"numbers.md: {len(items)} numbers, section by section, as label: value; the missing stage named")
     figs = sorted(p.name for p in (run / "paper" / "figures").glob("*.pdf"))
     check(figs == ["fig_feature_boxes.pdf", "fig_maps.pdf"] and "fig_budgets: skipped" in out
           and "fig_tradeoff: skipped" in out,
           f"figures {figs}; budgets and trade-off skipped while their searches are missing")
-    fig_dir = tmp / "figures"
-    src = run / "paper" / "figures" / "fig_maps.pdf"
-    first = make_paper.install(src, fig_dir)
-    same = make_paper.install(src, fig_dir)
-    other = tmp / "other" / "fig_maps.pdf"
-    other.parent.mkdir()
-    other.write_bytes(src.read_bytes() + b"%")
-    third = make_paper.install(other, fig_dir)
-    fourth = make_paper.install(src, fig_dir)
-    check("written (new)" in first and "unchanged" in same and (fig_dir / "old" / "fig_maps_v1.pdf").exists()
-          and (fig_dir / "old" / "fig_maps_v2.pdf").exists() and "replaced" in third and "replaced" in fourth,
-          "install: new, unchanged, then each replacement moves the old file to old/fig_maps_vN.pdf")
 
 
 def check_export(tmp: Path, run: Path):
@@ -188,40 +198,12 @@ def check_export(tmp: Path, run: Path):
           and len(pts) + len(layers["selected_not_in_component"]) == 500, "counts agree with Table tab:regions and the 500 points")
 
 
-def check_analyses(tmp: Path, run: Path):
-    print("5. trial_tests, perf and region_tests")
-    import perf
+def check_region_tests(tmp: Path, run: Path):
+    print("5. region_tests")
+    import paper_numbers as pn
     import region_tests
-    import trial_tests
-    out = trial_tests.run(run)
-    t = out["table"]
-    check(len(t) == 18 and (t.n == 2).all() and int(t.p_raw.notna().sum()) == 15 and len(out["smoothing"]) == 3
-          and all((run / "tests" / f).exists() for f in ("trial_tests.csv", "smoothing_tests.csv", "trial_values.csv",
-                                                         "tab_trial_tests.tex")),
-          "trial_tests: six groups for K = 20, 10 and all (the test run has 2 trials); five tests each; smoothing's "
-          "gain per search")
-    out = perf.run(run, tmp / "data" / "dataset_FL.parquet")
-    ls = out["label_shift"]["table"]
-    check(out["accuracy_check"] == 0 and set(ls.metric) == {"acc", "recall", "specificity"} and len(out["class_share"]) == 6
-          and all((run / "perf" / f).exists() for f in ("label_shift.csv", "tab_label_shift.tex", "subset_class_share.csv",
-                                                        "runtime.csv")),
-          "perf: recall and specificity (accuracy equals the shift stage's), six class shares, runtimes")
-    bs = out["by_strength"]
-    check(out["strength_check"] <= 1e-12 and len(bs) == 15 and (run / "perf" / "by_model_strength.csv").exists(),
-          "perf: by model strength, 3 metrics x (4 quarters + all models); all models equal the shift stage's")
-    import make_paper
-    code, _ = quiet(make_paper.main, ["--run", str(run), "--only", "tables", "--paper", str(tmp / "no_paper.tex")])
-    tab = (run / "paper" / "tables" / "tab_perf.tex")
-    check(code == 0 and tab.exists() and tab.read_text().splitlines()[4].startswith("Weakest & ")
-          and len(tab.read_text().splitlines()) == 12 and (run / "paper" / "tables" / "tab_trialtests.tex").exists(),
-          "make_paper.py writes Tables tab:perf and tab:trialtests once perf and trial_tests have run")
     # The synthetic regions (three 40-point cells each) are larger than any connected piece of the synthetic pools,
-    # so the full run stops; the draws are checked on the first 15 points' worth of each region instead.
-    try:
-        region_tests.run(run, tmp / "data", n_draws=4, jobs=1)
-        stopped = False
-    except SystemExit as e:
-        stopped = "no connected piece" in str(e)
+    # so the stage stops (step 2); the draws are checked on the first 15 points' worth of each region instead.
     S = region_tests.load(run, tmp / "data")
     san = region_tests.sanity(S)
     S["members"] = {c: cols[:15] for c, cols in S["members"].items()}
@@ -229,10 +211,10 @@ def check_analyses(tmp: Path, run: Path):
     names = dict(zip(S["comps"].component.astype(int), S["comps"].name))
     table = region_tests.test_table(san["observed"], null, names)
     n_regions = len(S["members"])
-    check(stopped and san["check"]["ok"] and len(table) == 4 * (n_regions + 1) and len(null) == 2 * 4 * (n_regions + 1)
-          and (null[null.component >= 0]["size"] == 15).all() and "tabular" in region_tests.latex(table),
-          f"region_tests: the scorer reproduces Table tab:regions; {n_regions} regions and the pooled row x 2 pools x 2 metrics; "
-          f"a region larger than every piece of a pool stops the run")
+    check(san["check"]["ok"] and len(table) == 4 * (n_regions + 1) and len(null) == 2 * 4 * (n_regions + 1)
+          and (null[null.component >= 0]["size"] == 15).all() and "tabular" in pn.latex_regiontests(table),
+          f"the scorer reproduces Table tab:regions; {n_regions} regions and the pooled row x 2 pools x 2 metrics; "
+          f"Table tab:regiontests")
 
 
 def check_poster(tmp: Path, run: Path):
@@ -250,7 +232,7 @@ def check_poster(tmp: Path, run: Path):
     per_model = pd.read_csv(run / "shift" / "per_model.csv").set_index("idx")
     mu = json.loads((run / "manifest.json").read_text())["settings"]["mu"]
     m = np.load(run / "smooth" / "masks.npz")
-    key = unit_name("gtv", mu["gtv"] if isinstance(mu, dict) else mu, 500) + "+smoothing"
+    key = unit_name("gtv", mu["gtv"], 500) + "+smoothing"
     ours = np.unpackbits(m[key])[: int(m["d"])].astype(bool)
     want = pd.DataFrame(dict(id=per_model.loc[te, "acc_id"].to_numpy(), all=per_model.loc[te, "acc_ood"].to_numpy(),
                              ours=correctness(z["S_ood"], z["y_ood"])[0][te][:, ours].astype(float).mean(1)))
@@ -279,7 +261,7 @@ def check_poster(tmp: Path, run: Path):
     check(known == mpf.SPOTS and mixed == {"X": (1_640_000, 450_000), "Palm Beach": (1_640_000, 340_000)}
           and all(x == 1_640_000 for x, _ in many.values()) and bottom - 1e-6 <= min(ys) and max(ys) <= top + 1e-6
           and min(a - b for a, b in zip(ys, ys[1:])) >= (top - bottom) / 11 - 1e-6,
-          "labels: the 2026-11-17 regions at their hand-placed anchors; any other set in one column east of the "
+          "labels: the paper's four regions at their hand-placed anchors; any other set in one column east of the "
           "state, 110 km apart or closer so that 12 fit between its edges")
 
 
@@ -290,7 +272,7 @@ def main() -> int:
         run = check_pipeline(tmp)
         check_make_paper(tmp, run)
         check_export(tmp, run)
-        check_analyses(tmp, run)
+        check_region_tests(tmp, run)
         check_poster(tmp, run)
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")

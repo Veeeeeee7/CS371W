@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Significance tests for the region analysis (Table tab:regions): each region against random contiguous regions of
-the same size.
+"""Significance tests for the region analysis (Table tab:regions; Appendix C, Region Tests): each region against
+random contiguous regions of the same size. run_experiments.py runs it as its stage region_tests.
 
 The table makes three claims about the regions of the analyzed subset. Each gets a one-sided permutation-style test:
   eta above the Zone AE baseline          a region's eta against random regions drawn from Zone AE
@@ -34,13 +34,11 @@ region with no matched point) counts as >= observed. Holm's correction across th
 metric); the pooled tests are not corrected.
 
 Writes <run>/region_tests/: region_tests.csv (per region and pooled, for each pool and metric: the observed value,
-the null median and 95% range, the raw and Holm p-values), null_draws.parquet (every random region), summary.json
-(the seed, B, eps, the sanity check) and tab_region_tests.tex.
-Command line: .venv/bin/python aotil/region_tests.py --run results/2026-11-17 --jobs 8
+the null median and 95% range, the raw and Holm p-values; Table tab:regiontests), null_draws.parquet (every random
+region) and summary.json (the seed, B, eps, the sanity check).
 """
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 import time
@@ -64,7 +62,6 @@ DATA = Path("data/processed_v4")
 REPORTED_S, KNN = 500, 10
 SEED, B = 0, 1000
 POOLS = ("Other Zone A", "Zone AE")              # pool number = position here (it enters each draw's generator)
-POOL_NAMES = {"Other Zone A": "other Zone A", "Zone AE": "Zone AE"}    # as Table tab:regiontests heads them
 METRICS = ("eta", "unmatched")
 POOLED = -1                                      # the component id of the pooled row
 
@@ -157,8 +154,7 @@ def load(run_dir: Path, data_dir: Path = DATA) -> dict:
     """The matching context of a run, its analyzed subset and regions, the scorer and the two pool graphs."""
     run_dir = Path(run_dir)
     man = json.loads((run_dir / "manifest.json").read_text())
-    mu = man["settings"]["mu"]
-    mu_gtv = mu["gtv"] if isinstance(mu, dict) else mu
+    mu_gtv = man["settings"]["mu"]["gtv"]
     z = dict(np.load(run_dir / "zoo" / f"{TAG}.npz", allow_pickle=True))
     key = unit_name("gtv", mu_gtv, REPORTED_S) + "+smoothing"
     m = np.load(run_dir / "smooth" / "masks.npz")
@@ -299,31 +295,6 @@ def test_table(observed: pd.DataFrame, null: pd.DataFrame, names: dict) -> pd.Da
     return t.sort_values(["_m", "_p", "_o"]).drop(columns=["_o", "_p", "_m"]).reset_index(drop=True)
 
 
-def latex(t: pd.DataFrame) -> str:
-    """The paper's Table tab:regiontests: two blocks (label disagreement eta, unmatched share); per region and for
-    all regions, the observed value and, for each pool, the median of the random regions with their 95% range and
-    the p-value (Holm-adjusted across the regions; the All regions row's is uncorrected). Two decimals for the
-    shares, three for the p-values, leading zeros."""
-    def p(x):
-        return "$<$0.001" if x < 0.0005 else f"{x:.3f}"
-    pools = " & ".join(rf"\multicolumn{{2}}{{c}}{{\textbf{{Random regions of {POOL_NAMES[x]}}}}}" for x in POOLS)
-    lines = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", rf" & & {pools} \\", r"\cmidrule(lr){3-4}\cmidrule(l){5-6}",
-             r"\textbf{Region} & \textbf{Observed} & \textbf{Median [95\% range]} & $\boldsymbol{p}$ & "
-             r"\textbf{Median [95\% range]} & $\boldsymbol{p}$ \\"]
-    titles = dict(eta=r"Label disagreement $\eta$", unmatched="Unmatched share")
-    for metric in METRICS:
-        lines += [r"\midrule", rf"\multicolumn{{6}}{{@{{}}l}}{{\textit{{{titles[metric]}}}}} \\"]
-        g = t[t.metric == metric]
-        a = g[g.pool == POOLS[0]].reset_index(drop=True)
-        e = g[g.pool == POOLS[1]].reset_index(drop=True)
-        for (_, x), (_, y) in zip(a.iterrows(), e.iterrows()):
-            px, py = (x.p_raw, y.p_raw) if x.kind == "pooled" else (x.p_holm, y.p_holm)
-            lines.append(f"{x.region} & {x.observed:.2f} & {x.null_median:.2f} [{x.null_lo:.2f}, {x.null_hi:.2f}] & "
-                         f"{p(px)} & {y.null_median:.2f} [{y.null_lo:.2f}, {y.null_hi:.2f}] & {p(py)} \\\\")
-    lines += [r"\bottomrule", r"\end{tabular}"]
-    return "\n".join(lines)
-
-
 # ------------------------------------------------------------------ everything
 def run(run_dir: Path, data_dir: Path = DATA, n_draws: int = B, jobs: int = 1, out_dir: Path | None = None) -> dict:
     t0 = time.time()
@@ -352,29 +323,5 @@ def run(run_dir: Path, data_dir: Path = DATA, n_draws: int = B, jobs: int = 1, o
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "region_tests.csv", index=False)
     null.to_parquet(out_dir / "null_draws.parquet", index=False)
-    (out_dir / "tab_region_tests.tex").write_text(latex(table) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return dict(table=table, null=null, summary=summary, out=out_dir)
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, required=True, help="run folder of run_experiments.py (after --stage match)")
-    ap.add_argument("--data", type=Path, default=DATA, help=f"dataset folder (default {DATA})")
-    ap.add_argument("--draws", type=int, default=B, help=f"random regions per real region and pool (default {B})")
-    ap.add_argument("--jobs", type=int, default=1, help="processes (the result does not depend on it)")
-    ap.add_argument("--out", type=Path, help="output folder (default <run>/region_tests)")
-    a = ap.parse_args(argv)
-    out = run(a.run, a.data, a.draws, a.jobs, a.out)
-    s = out["summary"]
-    print(f"region_tests: {s['analyzed']}; sanity check ok (the scorer reproduces Table tab:regions exactly: {s['sanity']})")
-    print(f"  {s['draws']} draws per pool, seed {s['seed']}, {s['secs']} s on {s['jobs']} process(es); pools {s['pools']}")
-    with pd.option_context("display.width", 250, "display.float_format", lambda x: f"{x:.4f}"):
-        print(out["table"][["metric", "pool", "region", "n", "observed", "null_median", "null_lo", "null_hi",
-                            "n_null_ge", "p_raw", "p_holm"]].to_string(index=False))
-    print(f"wrote {out['out']}/region_tests.csv, null_draws.parquet, tab_region_tests.tex and summary.json")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

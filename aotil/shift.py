@@ -9,9 +9,9 @@ Every model of the zoo (N = 290). For accuracy, AUROC and F1 (flood class), Delt
             sets), with 95% t-intervals over the tiles (each tile's value averaged over the models)
   test      two-sided Wilcoxon signed-rank test of the tiles' Delta against 0 (the tile is the unit: points in one
             tile are spatially correlated), Holm's correction across the three metrics
-Also: the tiles where the models do worse on Zone A, the Palm Beach tile (its share of each test set and the
-models' accuracy on its points), the per-tile flood shares, and corr_te on all Zone A test points (the 58 test
-models, probit Pearson as subsets.probit_r, Fisher 95% interval).
+Also: the tiles where the models do worse on Zone A, each tile's values (per_tile), each model's pooled values
+(per_model), and corr_te on all Zone A test points (the 58 test models, probit Pearson as subsets.probit_r, Fisher
+95% interval).
 """
 from __future__ import annotations
 
@@ -26,8 +26,6 @@ from scipy.stats import t as t_dist
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import subsets  # noqa: E402
 
-PALM_BEACH_TILE = "30_10"          # the tile around Palm Beach (checked against its counties in shift())
-PALM_BEACH_FIPS = "12099"
 METRICS = ("acc", "auc", "f1")
 NAMES = dict(acc="Accuracy", auc="AUROC", f1="F1")
 
@@ -112,16 +110,15 @@ def tile_values(z, ti) -> dict:
     return dict(tiles=tiles, cols=cols, ok=ok, matrices=matrices, yo=yo, yi=yi, Zo=Zo, Zi=Zi, to=to, ti=ti)
 
 
-def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | None = None) -> dict:
+def shift(z, models: pd.DataFrame, dataset: pd.DataFrame) -> dict:
     """Table tab:shift and the paragraph's numbers.
 
     z: the cell's npz arrays (S_ood, S_id, y_ood, y_id, tile_50km, point_id_id); models: its model table;
-    dataset: the point table indexed by point_id with tile_50km and meta_point_county. Returns
+    dataset: the point table indexed by point_id with tile_50km. Returns
     dict(summary=..., per_tile=DataFrame, per_model=DataFrame)."""
     ti = dataset.loc[np.asarray(z["point_id_id"]).astype(str), "tile_50km"].astype(str).values
     v = tile_values(z, ti)
     yo, yi, Zo, Zi, to, ti, tiles = v["yo"], v["yi"], v["Zo"], v["Zi"], v["to"], v["ti"], v["tiles"]
-    county_names = county_names or {}
 
     acc_i, f1_i = acc_f1_rows(Zi, yi)
     acc_o, f1_o = acc_f1_rows(Zo, yo)
@@ -139,11 +136,6 @@ def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | N
             row[f"{m}_id"] = float(np.mean(vi)) if good else np.nan
             row[f"{m}_ood"] = float(np.mean(vo)) if good else np.nan
             row[f"{m}_delta"] = float(np.mean(vi - vo)) if good else np.nan
-        pts = dataset.loc[np.concatenate([np.asarray(z["point_id"]).astype(str)[mo],
-                                          np.asarray(z["point_id_id"]).astype(str)[mi]])]
-        top = pts.meta_point_county.dropna().astype(str).value_counts()
-        row["county_fips"] = top.index[0] if len(top) else ""
-        row["county"] = county_names.get(row["county_fips"], row["county_fips"])
         rows.append(row)
 
     res = {}
@@ -164,25 +156,14 @@ def shift(z, models: pd.DataFrame, dataset: pd.DataFrame, county_names: dict | N
         res[m]["holm_p"] = p_holm[m]
 
     per_tile = pd.DataFrame(rows)
-    pb_id, pb_ood = ti == PALM_BEACH_TILE, to == PALM_BEACH_TILE
-    pb_row = per_tile[per_tile.tile == PALM_BEACH_TILE]
-    palm = dict(tile=PALM_BEACH_TILE, county_fips=pb_row.county_fips.iloc[0] if len(pb_row) else "",
-                share_id=float(pb_id.mean()), share_ood=float(pb_ood.mean()),
-                n_id=int(pb_id.sum()), n_ood=int(pb_ood.sum()),
-                acc_id=float(Zi[:, pb_id].mean()), acc_ood=float(Zo[:, pb_ood].mean()))
-    worst = per_tile.sort_values("acc_delta").head(3)
-    floods = pd.concat([per_tile.flood_id, per_tile.flood_ood])
 
     # corr_te on all Zone A test points: the test models of the 60/20/20 split.
     Zf = Zo.astype(np.float64)
     acc_id_all = Zi.astype(np.float64).mean(1)
     _, _, test = subsets.model_split(Zo.shape[0])
     r_all = subsets.probit_r(Zf[test], acc_id_all[test], np.ones(Zo.shape[1]))
-    summary = dict(metrics=res, palm_beach=palm, n_models=int(Zo.shape[0]), n_tiles=len(tiles),
-                   corr_te_all=r_all, corr_te_all_ci=subsets.fisher_ci(r_all, len(test)), n_test_models=len(test),
-                   tile_flood_share_range=(float(floods.min()), float(floods.max())),
-                   most_negative_acc_tiles=worst[["tile", "county", "acc_delta", "flood_id", "flood_ood"]]
-                   .to_dict("records"))
+    summary = dict(metrics=res, n_models=int(Zo.shape[0]), n_tiles=len(tiles),
+                   corr_te_all=r_all, corr_te_all_ci=subsets.fisher_ci(r_all, len(test)), n_test_models=len(test))
     per_model = pd.DataFrame(dict(idx=np.arange(Zo.shape[0]), kind=models.kind.values,
                                   acc_id=acc_i, acc_ood=acc_o, f1_id=f1_i, f1_ood=f1_o,
                                   auc_id=models.auc_id.values, auc_ood=models.auc_ood.values))

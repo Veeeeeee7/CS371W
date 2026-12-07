@@ -1,5 +1,5 @@
 # Model features (v4): the nine of the paper's Sources paragraph, in its order, as the
-# predictors of Woznicki et al. (2019), Table 2 (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md).
+# predictors of Woznicki et al. (2019), Table 2.
 # zoo.py one-hot encodes the first three (zoo.CATEGORICAL); the other six are numeric.
 #   land cover            -> landcover        (NLCD 2021 class code, 30 m; pull_gee.py)
 #   soil flood frequency  -> soil_floodfreq   (SSURGO muaggatt.flodfreqdcd, dominant condition;

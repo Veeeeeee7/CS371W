@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Significance tests for purity across the trials of the S = 500 searches (the paper's claim that GTV + smoothing is
-the most coherent search). No new search: it reads the final weights of every trial that each search saved.
+"""Significance tests for purity across the trials of the S = 500 searches (Appendix C, Purity Tests: GTV + smoothing
+is the most coherent search) and for smoothing's gain (Ablation). No new search: it reads the final weights of every
+trial that each search saved. run_experiments.py runs it as its stage trial_tests.
 
 A search runs T = 100 trials (hyperparameter settings) and reports the one with the lowest validation correlation.
 One reported subset per search gives one purity per search, so nothing can be tested. Here each search contributes
-its K best trials by that same score (val_last, lowest first; the reported subset is the first of them):
+its K = 20 best trials by that same score (val_last, lowest first; the reported subset is the first of them; every
+completed trial when a search has fewer, as in a short test run):
   subset            the top-S mask of trial t's weights (subsets.top_mask on theta_t, as the pipeline takes it)
   + smoothing       subsets.smooth(theta_t, A, S) on the search's graph A
   recorded          purity (graph.purity) and corr_te (subsets.probit_r on the 58 test models) of both
@@ -16,24 +18,20 @@ Tests, one-sided with the alternative "GTV + smoothing has the higher purity":
   Wilcoxon signed-rank (scipy.stats.wilcoxon, alternative="greater") against GTV alone: the same K trials with and
       without smoothing, paired by trial
   Holm's correction over the five (shift.holm)
-The paper's version uses K = 20; K = 10 and all completed trials are written as robustness checks. The trials of a
-search are not independent draws (Optuna's sampler steers later trials towards earlier good ones), so the p-values
-describe how separated the groups are, not a sampling guarantee.
+The trials of a search are not independent draws (Optuna's sampler steers later trials towards earlier good ones),
+so the p-values describe how separated the groups are, not a sampling guarantee.
 
-Smoothing's gain (the paper's Ablation), over the same K = 20 trials of each search: the paired difference in
-purity - corr_te between a trial's subset with and without smoothing, the trials where it is positive, and the
-one-sided Wilcoxon signed-rank test that smoothing raises it (alternative "greater"), with Holm's correction over the
-three searches.
+Smoothing's gain (Ablation), over the same K = 20 trials of each search: the paired difference in purity - corr_te
+between a trial's subset with and without smoothing, the trials where it is positive, and the one-sided Wilcoxon
+signed-rank test that smoothing raises it (alternative "greater"), with Holm's correction over the three searches.
 
-  run(run_folder)   everything, written to <run>/tests/: trial_tests.csv (per K and group: n, median and quartiles of
-                    purity and corr_te, the trials with corr_te < 0, the test, its statistic, raw and Holm p-values),
-                    smoothing_tests.csv (per search: the K = 20 trials smoothing raises, the test), trial_values.csv
-                    (one row per trial and group) and tab_trial_tests.tex (the paper's Table tab:trialtests, K = 20)
-Command line: .venv/bin/python aotil/trial_tests.py --run results/2026-11-17
+  run(run_folder)   everything, written to <run>/tests/: trial_tests.csv (per group: n, median and quartiles of
+                    purity and corr_te, the trials with corr_te < 0, the test, its statistic, raw and Holm p-values;
+                    Table tab:trialtests), smoothing_tests.csv (per search: the trials smoothing raises, the test),
+                    trial_values.csv (one row per trial and group, the K best trials) and summary.json
 """
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 from pathlib import Path
@@ -50,7 +48,7 @@ from shift import holm  # noqa: E402
 
 TAG = "FL_band_AE_s0"
 REPORTED_S, KNN = 500, 10
-K_MAIN, K_ROBUST = 20, (10, None)          # None: every completed trial
+K = 20
 SEARCHES = (("oodselect", "OODSelect"), ("laplacian", "Laplacian"), ("gtv", "GTV"))
 GROUPS = [(name, sm) for _, name in SEARCHES for sm in (False, True)]
 OURS = ("GTV", True)
@@ -84,17 +82,17 @@ def trial_values(thetas: np.ndarray, order: np.ndarray, arrays: dict, A, S: int)
     return pd.DataFrame(rows)
 
 
-def tests(values: pd.DataFrame, k: int | None) -> pd.DataFrame:
-    """The table of one K: a row per group with its summary, and for the five comparison groups the test of
+def tests(values: pd.DataFrame, k: int) -> pd.DataFrame:
+    """A row per group with its summary over the k best trials, and for the five comparison groups the test of
     "GTV + smoothing has the higher purity" with raw and Holm p-values. values: search, smoothing, rank, trial,
     purity, r_te (trial_values with a search column)."""
-    v = values if k is None else values[values["rank"] < k]
+    v = values[values["rank"] < k]
     ours = v[(v.search == OURS[0]) & (v.smoothing == OURS[1])].sort_values("trial")
     rows, p_raw = [], {}
     for name, sm in GROUPS:
         g = v[(v.search == name) & (v.smoothing == sm)].sort_values("trial")
         q = lambda col, p: float(np.percentile(g[col], p))            # noqa: E731
-        row = dict(k="all" if k is None else k, group=group_label(name, sm), search=name, smoothing=sm, n=len(g),
+        row = dict(k=k, group=group_label(name, sm), search=name, smoothing=sm, n=len(g),
                    purity_median=q("purity", 50), purity_q1=q("purity", 25), purity_q3=q("purity", 75),
                    r_te_median=q("r_te", 50), r_te_q1=q("r_te", 25), r_te_q3=q("r_te", 75),
                    n_r_te_negative=int((g.r_te < 0).sum()), test="", statistic=np.nan, p_raw=np.nan, p_holm=np.nan)
@@ -148,37 +146,11 @@ def smoothing_tests(values: pd.DataFrame, k: int) -> pd.DataFrame:
     return t
 
 
-def fmt_p(p: float) -> str:
-    """Three decimals with a leading zero; below 0.001 as $<$0.001."""
-    return "--" if not np.isfinite(p) else ("$<$0.001" if p < 0.0005 else f"{p:.3f}")
-
-
-def fmt_signed(x: float) -> str:
-    return ("$-$" if x < 0 else "") + f"{abs(x):.2f}"
-
-
-def latex(table: pd.DataFrame) -> str:
-    """The paper's Table tab:trialtests for one K: purity and corr_te as median [first quartile, third quartile] and
-    the Holm-adjusted p of the test that GTV + smoothing has the higher purity (-- on its own row)."""
-    lines = [r"\begin{tabular}{@{}lccc@{}}", r"\toprule",
-             r"\textbf{Points} & \textbf{Purity} & $\boldsymbol{\text{corr}_\text{te}}$ & $\boldsymbol{p}$ \\",
-             r"\midrule"]
-    for _, r in table.iterrows():
-        label = r"\quad + smoothing" if r.smoothing else r.search
-        lines.append(f"{label} & {r.purity_median:.2f} [{r.purity_q1:.2f}, {r.purity_q3:.2f}] & "
-                     f"{fmt_signed(r.r_te_median)} [{fmt_signed(r.r_te_q1)}, {fmt_signed(r.r_te_q3)}] & "
-                     f"{fmt_p(r.p_holm)} \\\\")
-    lines += [r"\bottomrule", r"\end{tabular}"]
-    return "\n".join(lines)
-
-
 def run(run_dir: Path, out_dir: Path | None = None) -> dict:
     run_dir = Path(run_dir)
     out_dir = Path(out_dir) if out_dir else run_dir / "tests"
     man = json.loads((run_dir / "manifest.json").read_text())
     mu = man["settings"]["mu"]
-    if not isinstance(mu, dict):
-        mu = dict(laplacian=mu, gtv=mu)
     z = dict(np.load(run_dir / "zoo" / f"{TAG}.npz", allow_pickle=True))
     arrays = subsets.cell_arrays(z)
     A = graph.build_adjacency(arrays["lon"], arrays["lat"], k=KNN)
@@ -188,7 +160,7 @@ def run(run_dir: Path, out_dir: Path | None = None) -> dict:
         unit = unit_name(method, 0 if method == "oodselect" else mu[method], REPORTED_S)
         udir = run_dir / "search" / unit
         if not (udir / "theta_trials.npy").exists():
-            raise SystemExit(f"{udir}/theta_trials.npy is missing: rerun the search with the current search.py "
+            raise SystemExit(f"{udir}/theta_trials.npy is missing: rerun the search "
                              f"(`run_experiments.py --stage search --only {unit} --force --out {run_dir}`)")
         thetas = np.load(udir / "theta_trials.npy")
         ranked = ranked_trials(pd.read_csv(udir / "trials.csv"))
@@ -196,7 +168,7 @@ def run(run_dir: Path, out_dir: Path | None = None) -> dict:
         if int(ranked.trial.iloc[0]) != int(res["best_trial"]):
             raise SystemExit(f"{unit}: the best trial by val_last is {int(ranked.trial.iloc[0])}, the search reported "
                              f"{res['best_trial']}")
-        v = trial_values(thetas, ranked.trial.to_numpy(), arrays, A, REPORTED_S)
+        v = trial_values(thetas, ranked.trial.to_numpy()[:K], arrays, A, REPORTED_S)
         v.insert(0, "search", name)
         v.insert(1, "unit", unit)
         v = v.merge(ranked[["trial", "val_last"]], on="trial")
@@ -212,42 +184,14 @@ def run(run_dir: Path, out_dir: Path | None = None) -> dict:
                      f"reproduces smooth/subsets.csv")
         values.append(v)
     values = pd.concat(values, ignore_index=True)
-    tables = [tests(values, k) for k in (K_MAIN, *K_ROBUST)]
-    table = pd.concat(tables, ignore_index=True)
-    main = tables[0]
-    smooth = smoothing_tests(values, K_MAIN)
-    ours = values[(values.search == OURS[0]) & values.smoothing & (values["rank"] < K_MAIN)]
-    summary = dict(k=K_MAIN, gtv_smoothing_r_te_negative=int((ours.r_te < 0).sum()), n=len(ours),
+    table = tests(values, K)
+    smooth = smoothing_tests(values, K)
+    ours = values[(values.search == OURS[0]) & values.smoothing & (values["rank"] < K)]
+    summary = dict(k=K, gtv_smoothing_r_te_negative=int((ours.r_te < 0).sum()), n=len(ours),
                    mu=mu, notes=notes)
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "trial_tests.csv", index=False)
     smooth.to_csv(out_dir / "smoothing_tests.csv", index=False)
     values.to_csv(out_dir / "trial_values.csv", index=False)
-    (out_dir / "tab_trial_tests.tex").write_text(latex(main) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return dict(table=table, smoothing=smooth, values=values, summary=summary, out=out_dir)
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, required=True, help="run folder of run_experiments.py")
-    ap.add_argument("--out", type=Path, help="output folder (default <run>/tests)")
-    a = ap.parse_args(argv)
-    out = run(a.run, a.out)
-    for n in out["summary"]["notes"]:
-        print(n)
-    show = out["table"][["k", "group", "n", "purity_median", "purity_q1", "purity_q3", "r_te_median", "r_te_q1",
-                         "r_te_q3", "n_r_te_negative", "p_raw", "p_holm"]]
-    with pd.option_context("display.width", 220, "display.float_format", lambda x: f"{x:.4f}"):
-        print(show.to_string(index=False))
-    s = out["summary"]
-    print(f"GTV + smoothing: {s['gtv_smoothing_r_te_negative']} of its {s['n']} best trials have corr_te < 0")
-    with pd.option_context("display.width", 220):
-        print(out["smoothing"].drop(columns="test").to_string(index=False))
-    print(f"wrote {out['out']}/trial_tests.csv, smoothing_tests.csv, trial_values.csv, tab_trial_tests.tex and "
-          f"summary.json")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

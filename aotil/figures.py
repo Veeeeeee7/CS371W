@@ -7,8 +7,8 @@
   fig_budgets  Figure fig:budgets: corr_te (top) and purity (bottom) of OODSelect, the Laplacian and GTV (each loss
                at the run's chosen mu) against the budget S; left each search alone, right followed by smoothing.
                Dotted line S = 500.
-The figure mu is chosen from (rule R1's score against mu) is fig_tradeoff.py, in the same style. Colours: the dataviz categorical
-slots 1-3 for the searches, in fixed order.
+fig_tradeoff.py draws Figure fig:tradeoff (the score that chooses mu, against mu) in the same style. Colours: the first
+three categorical colours for the searches, in fixed order.
 PDFs are written without a creation date, so the same data gives the same bytes.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ MAPS = {
     "xtick.color": INK2, "ytick.color": INK2,
     "xtick.major.width": 0.6, "ytick.major.width": 0.6,
     "xtick.major.size": 2.5, "ytick.major.size": 2.5,
-    "pdf.fonttype": 42,  # embed TrueType fonts; paper checkers reject Type 3
+    "pdf.fonttype": 42,  # embed TrueType fonts, not Type 3
     "savefig.dpi": 300,
 }
 

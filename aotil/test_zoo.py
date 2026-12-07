@@ -3,15 +3,14 @@
 Checks for zoo.py (the grid population of the paper's Table tab:models, with the one-hot inputs and the
 duplicate drop). Run from the repo root:
 
-    .venv/bin/python aotil/test_zoo.py [--cells data/interim/aotil/cells_v4_2026-11-07 \
-        --data data/processed_v4]
+    .venv/bin/python aotil/test_zoo.py [--cells results/<date>/zoo --data data/processed_v4]
 
 1. The grids: every family's size and order (families in sorted code-name order, settings in
-   itertools.product order, first axis slowest), the brief's values, 369 settings in all; without
+   itertools.product order, first axis slowest), the values of Table tab:models, 369 settings in all; without
    xgboost the other families keep their settings and seeds.
 2. The specs: grid_idx 0..368, every (family, setting) unique, the seeds drawn in grid order from
    default_rng(cell seed), the same specs on every call.
-3. build: lr no longer fixes max_iter (the grid sets it), nb takes its grid setting, rf/et/hgb/
+3. build: lr takes max_iter from the grid, nb takes its grid setting, rf/et/hgb/
    xgb keep their fixed settings.
 4. The drop rule on synthetic predictions: predicts_flood (a tie at p = 0.5 is dry, at either
    label), is_degenerate with ties exactly at the 5% and 95% cuts kept, one point inside dropped.
@@ -33,11 +32,13 @@ duplicate drop). Run from the repo root:
    predictions, n_jobs 1 = n_jobs 2; write_cell writes the three files load_cell reads back.
 8. The model split over populations that are not 290: model_split(360) gives 216/72/72 and
    every size is a disjoint cover.
-10. The real cell (skipped when missing): 369 settings = kept + dropped, no kept model degenerate
-    or a duplicate, every model on all the input columns of model_inputs and all training rows.
+9. The real cell, by default the zoo of the latest complete run under results/ (skipped when missing):
+   369 settings = kept + dropped, no kept model degenerate or a duplicate, every model on all the
+   input columns of model_inputs and all training rows.
 """
 import argparse
 import itertools
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -53,7 +54,7 @@ import zoo  # noqa: E402
 
 FAILS = []
 REPO = Path(__file__).resolve().parent.parent
-# The brief's grids, written out again here so that a change to zoo.GRIDS shows up.
+# The grids of Table tab:models, written out again here so that a change to zoo.GRIDS shows up.
 BRIEF = {
     "dt": [("max_depth", [1, 2, 3, 4, 5, 6, 8, 10, 12, None]),
            ("min_samples_leaf", [1, 20, 200, 2000])],
@@ -98,7 +99,7 @@ def check_grids():
         names = [name for name, _ in axes]
         want = [dict(zip(names, combo)) for combo in itertools.product(*[v for _, v in axes])]
         check(settings[kind] == want,
-              f"{kind}: the brief's axes, product order, first axis slowest")
+              f"{kind}: the axes of Table tab:models, product order, first axis slowest")
     check(settings["dt"][:5] == [dict(max_depth=1, min_samples_leaf=m) for m in (1, 20, 200, 2000)]
           + [dict(max_depth=2, min_samples_leaf=1)], "dt: the leaf size cycles fastest")
     with mock.patch.object(zoo, "_HAS_XGB", False):
@@ -451,7 +452,7 @@ def check_model_split():
 
 
 def check_real(cells: Path, data: Path):
-    print(f"10. the real cell ({cells})")
+    print(f"9. the real cell ({cells})")
     tag = "FL_band_AE_s0"
     if not (cells / f"{tag}.npz").exists() or not (data / "FEATURES.txt").exists():
         print("  skip  (no cell or no dataset)")
@@ -475,9 +476,14 @@ def check_real(cells: Path, data: Path):
           f"every model: the {len(used)} input columns and {len(tr):,} training rows")
 
 
+def latest_zoo(results: Path = Path("results")) -> Path:
+    runs = [m.parent for m in results.glob("*/manifest.json") if json.loads(m.read_text()).get("complete")]
+    return max(runs, key=lambda p: p.name) / "zoo" if runs else results / "none"
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cells", type=Path, default=Path("data/interim/aotil/cells_v4_2026-11-07"))
+    ap.add_argument("--cells", type=Path, help="a zoo folder (default: that of the latest complete run)")
     ap.add_argument("--data", type=Path, default=Path("data/processed_v4"))
     a = ap.parse_args()
     check_grids()
@@ -492,7 +498,7 @@ def main():
         tmp = Path(tmp)
         check_run_cell(tmp)
         check_model_split()
-    check_real(a.cells, a.data)
+    check_real(a.cells or latest_zoo(), a.data)
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1
