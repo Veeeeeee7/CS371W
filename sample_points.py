@@ -75,7 +75,7 @@ DEFAULTS = dict(
 PROTOCOLS = ("band", "shadedX")
 
 # First batch of proposals per valid candidate wanted (draw_valid): about the inverse of the share
-# that passes (positives: 85-97% on land; band: about 8.5% in the 2026-10-23 build, most of the
+# that passes (positives: 85-97% on land; band: about 8.5% in the Florida build, most of the
 # rest closer than 500 m to an SFHA). Later batches use the share actually seen.
 FIRST_BATCH = {"positive": 1.25, "band": 13.0, "shadedX": 1.25}
 MAX_BATCHES = 20
@@ -1202,7 +1202,7 @@ def audit_points(state: str, path: Path, cfg: dict) -> None:
     if built:
         print("  built with: " + json.dumps(built, sort_keys=True))
     else:
-        print("  built with: no stored config (pre-v2 build); testing the defaults")
+        print("  built with: no stored config; testing the defaults")
 
     strata = ["domain", "label", points.neg_protocol.fillna("-")]
     counts = points.groupby(strata).size()

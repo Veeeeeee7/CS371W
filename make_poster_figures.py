@@ -2,8 +2,8 @@
 """Draw the poster's data figures from one run folder of run_experiments.py (no torch; seconds).
 
 The poster compares OODSelect with the run's analyzed method, GTV + smoothing, both at S = 500 (GTV at the run's mu,
-read from its manifest.json). The run is results/2026-11-17, the one the poster's text reports, unless --run names
-another. Writes into --out (default CS371_Cho_Li/figures/, where the poster's LaTeX reads them):
+read from its manifest.json). The run is the latest complete one under results/ unless --run names another. Writes
+into --out (default <run>/poster/):
   poster_maps.pdf       both subsets on Florida: the selected points, those in a region (a connected piece of at least
                         20 selected points of the 10-NN graph, as in the paper's maps figure), the 50 km test tiles,
                         and the names of the regions of GTV + smoothing
@@ -13,13 +13,13 @@ another. Writes into --out (default CS371_Cho_Li/figures/, where the poster's La
 
 Reads <run>/manifest.json, <run>/zoo/FL_band_AE_s0.npz, <run>/smooth/masks.npz, <run>/regions/components.csv (the
 regions' names and centres) and the county outlines of the data build (data/interim/gis/counties_FL.parquet, from
-pull_gis_lines.py --state FL). Every input is checked before anything is written. The labels of the 2026-11-17 run's
-four regions are placed by hand; the regions of any other run are labelled in one column east of the state. The PDF
-carries no creation date, so the same run gives the same bytes.
+pull_gis_lines.py --state FL). Every input is checked before anything is written. The labels of the paper's four
+regions (Table tab:regions) are placed by hand; any other set of regions is labelled in one column east of the state.
+The PDF carries no creation date, so the same run gives the same bytes.
 
 Examples:
-  .venv/bin/python make_poster_figures.py                          # results/2026-11-17 into CS371_Cho_Li/figures/
-  .venv/bin/python make_poster_figures.py --run results/2026-11-17 --out /tmp/poster
+  .venv/bin/python make_poster_figures.py                          # the latest complete run, into <run>/poster/
+  .venv/bin/python make_poster_figures.py --run results/<date> --out /tmp/poster
 """
 from __future__ import annotations
 
@@ -43,15 +43,13 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "aotil"))
 import graph  # noqa: E402
 import search  # noqa: E402
-from perf import run_mu  # noqa: E402
+from make_paper import latest_complete  # noqa: E402
 
-POSTER_RUN = Path("results/2026-11-17")      # the run the poster's text reports
-FIG_DIR = Path("CS371_Cho_Li/figures")
 COUNTIES = Path("data/interim/gis/counties_FL.parquet")
 TAG = "FL_band_AE_s0"
 REPORTED_S = 500
 TILE_M = 50_000
-# Label anchors on panel (b), in EPSG:5070 metres, for the 2026-11-17 run's regions (placed by hand).
+# Label anchors on panel (b), in EPSG:5070 metres, for the paper's four regions (placed by hand).
 SPOTS = {"Orange (north)": (1_640_000, 800_000), "Orange (south)": (1_640_000, 655_000),
          "Palm Beach": (1_640_000, 440_000), "Dixie": (1_090_000, 600_000)}
 
@@ -97,7 +95,7 @@ def in_regions(mask: np.ndarray, A) -> tuple[np.ndarray, int]:
 
 
 def label_spots(names, ys, east: float, bottom: float, top: float) -> dict:
-    """Each region's label anchor (EPSG:5070 metres). The 2026-11-17 run's regions keep their hand-placed SPOTS. Any
+    """Each region's label anchor (EPSG:5070 metres). The paper's four regions keep their hand-placed SPOTS. Any
     other set of regions is labelled in one column 40 km east of the state (east = its eastern edge), north to south,
     each label at its region's height where it can be: at least 110 km apart (less when that many labels would not
     fit otherwise) and between bottom and top (the state's southern and northern edges)."""
@@ -226,8 +224,8 @@ def aotl_data(out: Path, Z: dict, ours: np.ndarray) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, default=POSTER_RUN, help=f"run folder (default {POSTER_RUN})")
-    ap.add_argument("--out", type=Path, default=FIG_DIR, help=f"where the three files go (default {FIG_DIR}/)")
+    ap.add_argument("--run", type=Path, help="run folder (default: the latest complete one under results/)")
+    ap.add_argument("--out", type=Path, help="where the three files go (default <run>/poster/)")
     ap.add_argument("--counties", type=Path, default=COUNTIES, help=f"the county outlines (default {COUNTIES})")
     ap.add_argument("--root", type=Path, default=ROOT,
                     help="where relative paths start (default: this script's folder, the repository)")
@@ -235,7 +233,8 @@ def main(argv=None) -> int:
 
     def at(p: Path) -> Path:
         return p if p.is_absolute() else a.root / p
-    run, out, counties = at(a.run), at(a.out), at(a.counties)
+    run = at(a.run) if a.run else latest_complete(a.root / "results")
+    out, counties = (at(a.out) if a.out else run / "poster"), at(a.counties)
     # Every input is checked before anything is written.
     if not (run / "manifest.json").exists():
         raise SystemExit(f"{run} is not a run folder (no manifest.json): pass --run <run folder>")
@@ -246,7 +245,7 @@ def main(argv=None) -> int:
     if not counties.exists():
         raise SystemExit(f"{counties} is missing: the data build writes it (`pull_gis_lines.py --state FL`), or pass "
                          f"--counties")
-    mu = run_mu(json.loads((run / "manifest.json").read_text()))["gtv"]
+    mu = json.loads((run / "manifest.json").read_text())["settings"]["mu"]["gtv"]
     keys = (search.unit_name("oodselect", 0, REPORTED_S), search.unit_name("gtv", mu, REPORTED_S) + "+smoothing")
     m = np.load(run / "smooth" / "masks.npz")
     missing = [k.split("+")[0] for k in keys if k not in m.files]
@@ -270,8 +269,6 @@ def main(argv=None) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     print(f"run {run}; font: {set_font()}")
-    if out.resolve() == (a.root / FIG_DIR).resolve() and run.resolve() != (a.root / POSTER_RUN).resolve():
-        print(f"note: the poster's text reports {POSTER_RUN}, not this run")
     aotl_data(out, Z, masks[keys[1]])
     draw_maps(counties, out, Z, masks, found, regions)
     print(f"wrote {out}/: poster_maps.pdf, poster_aotl.csv, poster_aotl_fit.csv")

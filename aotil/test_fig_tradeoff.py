@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Checks for fig_tradeoff.py (the score of rule R1 against mu). Run from the repo root:
+"""Checks for fig_tradeoff.py (the score that chooses mu, against mu). Run from the repo root:
 .venv/bin/python aotil/test_fig_tradeoff.py
 
 1. scores on a hand-made table: only the searches with smoothing at S = 500 and mu > 0, one row per (loss, mu),
    score = purity - r_val, sorted by loss and mu; the test correlation r_te plays no part.
-2. scores agrees with mu_select.tradeoff (the table rule R1 is applied to) on the same rows.
+2. scores agrees with the scores mu_select.choose maximizes, on the same rows.
 3. draw writes the PDF and the PNG, and refuses a chosen mu that is not on the run's grid.
-4. On the stored 2026-11-17 run, when it exists: scores of smooth/subsets.csv reproduces the score_R1 column of
-   mu_select/tradeoff.csv for every search with smoothing and mu > 0.
+4. On the latest complete run under results/, when there is one: the same agreement on its smooth/subsets.csv,
+   2 losses x 9 mu.
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -37,13 +38,13 @@ def table() -> pd.DataFrame:
     duplicated row (the main budget search and the sweep at the same mu) and one row at another budget."""
     rng = np.random.default_rng(0)
     rows = [dict(unit="oodselect_S500", search="OODSelect", method="oodselect", mu=0.0, S=500, smoothing=sm,
-                 r_val=-0.95, r_te=-0.9, purity=0.5) for sm in (False, True)]
+                 r_val=-0.95, r_te=-0.9, purity=0.5, components=0, comp_points=0) for sm in (False, True)]
     for method, name in (("gtv", "GTV"), ("laplacian", "Laplacian")):
         for mu in reversed(GRID):                                        # unsorted on purpose
             for sm in (False, True):
                 rows.append(dict(unit=f"{method}_mu{mu:g}_S500", search=name, method=method, mu=mu, S=500,
                                  smoothing=sm, r_val=-rng.uniform(0.5, 1.0), r_te=rng.uniform(-1, 1),
-                                 purity=rng.uniform(0.1, 1.0)))
+                                 purity=rng.uniform(0.1, 1.0), components=3, comp_points=100))
     rows.append(dict(rows[-1], unit="laplacian_S500"))                    # same search, mu and smoothing again
     rows.append(dict(rows[-1], unit="laplacian_S100", S=100, purity=1.0, r_val=-1.0))
     return pd.DataFrame(rows)
@@ -62,15 +63,26 @@ def check_scores():
     check(np.array_equal(other.score.to_numpy(), s.score.to_numpy()), "r_te is never read")
 
 
+def choose_scores(t: pd.DataFrame) -> pd.DataFrame:
+    """mu_select.choose's score of every (loss, mu), as a table."""
+    c = mu_select.choose(t)
+    names = dict(laplacian="Laplacian", gtv="GTV")
+    return pd.DataFrame([dict(search=names[loss], mu=s["mu"], score_choose=s["score"])
+                         for loss, rows in c["scores"].items() for s in rows])
+
+
+def agree(s: pd.DataFrame, m: pd.DataFrame) -> tuple[bool, float]:
+    j = s.merge(m, on=["search", "mu"], how="outer", indicator=True)
+    gap = float(np.abs(j.score - j.score_choose).max())
+    return bool((j._merge == "both").all() and len(j) == len(s) == len(m)), gap
+
+
 def check_against_mu_select():
-    print("2. against mu_select.tradeoff")
+    print("2. against mu_select.choose")
     t = table()
-    m = mu_select.tradeoff(t)
-    m = m[m.smoothing & (m.mu > 0)].drop_duplicates(["search", "mu"])
-    j = fig_tradeoff.scores(t).merge(m[["search", "mu", "score_R1"]], on=["search", "mu"], how="outer",
-                                     indicator=True)
-    check((j._merge == "both").all() and np.allclose(j.score, j.score_R1, rtol=0, atol=1e-12),
-          "the same rows and the same scores as rule R1's table")
+    t = t.drop_duplicates(["method", "mu", "S", "smoothing"])     # choose takes one row per search
+    same, gap = agree(fig_tradeoff.scores(t), choose_scores(t))
+    check(same and gap <= 1e-12, "the same rows and the same scores as the choice of mu")
 
 
 def check_draw():
@@ -87,19 +99,22 @@ def check_draw():
             check(True, "a chosen mu off the grid raises")
 
 
-def check_stored():
-    print("4. the stored 2026-11-17 run")
-    run = Path("results/2026-11-17")
-    src, ref = run / "smooth" / "subsets.csv", run / "mu_select" / "tradeoff.csv"
-    if not (src.exists() and ref.exists()):
-        print(f"  skip  {src} or {ref} is not on this machine")
+def latest_complete(results: Path = Path("results")) -> Path | None:
+    runs = [m.parent for m in results.glob("*/manifest.json") if json.loads(m.read_text()).get("complete")]
+    return max(runs, key=lambda p: p.name) if runs else None
+
+
+def check_run():
+    print("4. the latest complete run")
+    run = latest_complete()
+    src = run / "smooth" / "subsets.csv" if run else None
+    if src is None or not src.exists():
+        print("  skip  no complete run under results/ on this machine")
         return
-    s = fig_tradeoff.scores(pd.read_csv(src))
-    r = pd.read_csv(ref)
-    r = r[r.smoothing.astype(bool) & (r.mu > 0)]
-    j = s.merge(r[["search", "mu", "score_R1"]], on=["search", "mu"], how="outer", indicator=True)
-    check((j._merge == "both").all() and len(j) == len(r) == 18, f"the same {len(r)} searches (2 losses x 9 mu)")
-    gap = float(np.abs(j.score - j.score_R1).max())
+    t = pd.read_csv(src)
+    s = fig_tradeoff.scores(t)
+    same, gap = agree(s, choose_scores(t))
+    check(same and len(s) == 18, f"{run}: the same {len(s)} searches (2 losses x 9 mu)")
     check(gap <= 1e-12, f"the same scores (largest difference {gap:.1e})")
 
 
@@ -107,7 +122,7 @@ def main() -> int:
     check_scores()
     check_against_mu_select()
     check_draw()
-    check_stored()
+    check_run()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

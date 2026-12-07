@@ -24,8 +24,8 @@ a major component (majcompflag 'Yes'), then to the lowest cokey. A *survey area*
 one county) is surveyed and versioned as a whole; sacatalog.saverest dates its current version.
 
 Point to map unit: SDA_Get_Mukey_from_intersection_with_WktWgs84, applied with CROSS APPLY to a
-VALUES table of (point_id, WKT point), a few hundred points per query (option (a) of the brief;
-`--check-single N` compares it with one call per point, option (b)). A point exactly on an edge
+VALUES table of (point_id, WKT point), a few hundred points per query (`--check-single N`
+compares it with one call per point). A point exactly on an edge
 between two map units returns both: it takes the smaller mukey, and n_mukeys counts them.
 
 SDA is a shared government server: at most --workers (2) requests at a time, the retries and
@@ -77,7 +77,7 @@ V4_FEATURES = ["landcover", "soil_floodfreq", "soil_fluvclass", "slope", "elev_s
                "wetindexcat", "log10_dist_river", "log10_dist_coast"]
 V4_HEADER = [
     "# Model features (v4): the nine of the paper's Sources paragraph, in its order, as the",
-    "# predictors of Woznicki et al. (2019), Table 2 (docs/TASK-REVISED-EXPERIMENTS-2026-11-07.md).",
+    "# predictors of Woznicki et al. (2019), Table 2.",
     "# zoo.py one-hot encodes the first three (zoo.CATEGORICAL); the other six are numeric.",
     "#   land cover            -> landcover        (NLCD 2021 class code, 30 m; pull_gee.py)",
     "#   soil flood frequency  -> soil_floodfreq   (SSURGO muaggatt.flodfreqdcd, dominant condition;",
@@ -119,7 +119,7 @@ OUT_COLS = ["point_id", "mukey", "n_mukeys", "areasymbol", "saverest", "muname",
 # =========================================================================
 def flood_code(values: pd.Series) -> np.ndarray:
     """flodfreqdcd as the ordinal of FLOOD_CODES, null as NaN. Any other value raises
-    ValueError (a stop of the brief: a class outside the six)."""
+    ValueError: the coding knows only these six classes."""
     v = pd.Series(values, dtype=object)
     known = v.isna() | v.isin(list(FLOOD_CODES))
     if not known.all():
@@ -348,7 +348,7 @@ def fetch(args) -> int:
 
 
 def summary(t: pd.DataFrame, meta: dict) -> str:
-    """The counts the brief's stops read, as text."""
+    """The fetch's counts (points without a map unit, on an edge, in water; the flood classes), as text."""
     n = len(t)
     land = t.mukey.notna() & ~t.water_unit
     saved = pd.to_datetime(pd.Series(list(meta["saverest"].values())), format="%m/%d/%Y %I:%M:%S %p")

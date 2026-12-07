@@ -32,8 +32,8 @@ SETS = [("Train", "#86b6ef"), ("ID test", "#2a78d6"), ("OOD", "#eb6834")]   # AE
 CAT = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"]  # slots 1-7
 CAT_DARK_TEXT = {1, 2, 3, 4}       # slots whose fill is under 3:1 against white text
 ORD = ["#86b6ef", "#599be8", "#307edc", "#2164b7", "#164c91", "#0d366b"]  # blue ordinal ramp, None (lightest)
-# to Very frequent (darkest), evenly spaced in OKLab lightness (2026-11-11; the old ramp's Very rare and Rare
-# were too close to tell apart). The caption explains the ramp, so the panel has no legend.
+# to Very frequent (darkest), evenly spaced in OKLab lightness so that neighbouring classes stay apart. The figure's
+# caption explains the ramp, so the panel has no legend.
 N_LANDCOVER = 7
 NUMERIC = [("slope", "Slope\n(degrees)"), ("elev_sd_r300", "Terrain variability\n(m)"),
            ("hand", "Height above\ndrainage (m)"), ("wetness", "Topographic\nwetness (index)"),

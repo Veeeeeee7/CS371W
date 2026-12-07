@@ -9,7 +9,7 @@ paper's Region Analysis). Output: exports/<method>_S<S>_mu<mu>_c<c>_<run date>/ 
 
 Examples:
   .venv/bin/python export_components.py --method "GTV+smoothing"                  # the paper's regions, latest run
-  .venv/bin/python export_components.py --method Laplacian --S 1000 --run results/2026-11-12
+  .venv/bin/python export_components.py --method Laplacian --S 1000 --run results/<date>
 Methods: OODSelect, OODSelect+smoothing, Laplacian, Laplacian+smoothing, GTV, GTV+smoothing. --mu defaults to the mu
 the run chose for the method's loss (settings.mu of its manifest.json) and is ignored for OODSelect, which is mu = 0.
 Needs a run folder with the stages zoo and search (and smooth for the stored masks).
@@ -116,13 +116,10 @@ def latest_complete() -> Path:
 
 
 def run_mu(man: dict, method: str) -> float:
-    """The mu the run chose for a loss, from its manifest (settings.mu: one value per loss; one number for both
-    losses in the runs before 2026-11-17); 0 for OODSelect."""
+    """The mu the run chose for a loss, from its manifest (settings.mu, one value per loss); 0 for OODSelect."""
     if method == "oodselect":
         return 0.0
-    mu = man.get("settings", {}).get("mu")
-    if isinstance(mu, dict):
-        mu = mu.get(method)
+    mu = (man.get("settings", {}).get("mu") or {}).get(method)
     if mu is None:
         raise SystemExit(f"the run's manifest.json records no mu for {method}: pass --mu")
     return float(mu)

@@ -7,13 +7,14 @@
 2. p_greater: (1 + #{null >= observed}) / (1 + B), with an undefined null value counted as >= observed.
 3. Scorer on a synthetic world: the real regions through it give region_match.run's region rows and its "All
    regions" row, value for value; a region of Zone AE points never matches a point in a tile it touches.
-4. test_table and the LaTeX table on a hand-made null: p-values, Holm across the regions but not on the pooled row,
-   the null's median and 95% range, the formats.
-5. On the stored 2026-11-12 run, when it exists: the sanity check passes, and draws made in one process and in two
-   are identical.
+4. test_table and Table tab:regiontests (paper_numbers.latex_regiontests) on a hand-made null: p-values, Holm across
+   the regions but not on the pooled row, the null's median and 95% range, the formats.
+5. On the latest complete run under results/, when there is one: the sanity check passes, and draws made in one
+   process and in two are identical.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from scipy.sparse.csgraph import connected_components
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import graph  # noqa: E402
+import paper_numbers as pn  # noqa: E402
 import region_match as rm  # noqa: E402
 import region_tests as rt  # noqa: E402
 from test_region_match import synthetic_world  # noqa: E402
@@ -112,7 +114,7 @@ def check_scorer():
 
 
 def check_table():
-    print("4. test_table and the LaTeX table")
+    print("4. test_table and Table tab:regiontests")
     observed = pd.DataFrame(dict(component=[0, 1, rt.POOLED], n=[60, 40, 100], eta=[0.70, 0.30, 0.54],
                                  unmatched=[0.00, 0.05, 0.02]))
     rng = np.random.default_rng(0)
@@ -136,7 +138,7 @@ def check_table():
           "Holm across the two regions; the pooled row is not corrected")
     u = t[(t.pool == "Other Zone A") & (t.metric == "unmatched")].set_index("region")
     check(u.loc["Liberty", "p_raw"] == 1.0, "an unmatched share of 0 can never be significant (every null value is >= 0)")
-    tex = rt.latex(t).splitlines()
+    tex = pn.latex_regiontests(t).splitlines()
     check(tex[0] == r"\begin{tabular}{@{}lccccc@{}}" and "Random regions of other Zone A" in tex[2]
           and "Random regions of Zone AE" in tex[2] and tex[4].startswith(r"\textbf{Region} & \textbf{Observed} & ")
           and "Liberty & 0.70 & 0." in tex[7] and tex[7].count("0.010") == 2 and r"\addlinespace" not in tex
@@ -145,18 +147,27 @@ def check_table():
                                           "shares, three for the p-values")
 
 
-def check_stored():
-    print("5. the stored 2026-11-12 run")
-    run = Path("results/2026-11-12")
-    if not (run / "match" / "table.csv").exists() or not (rt.DATA / "dataset_FL.parquet").exists():
-        print(f"  skip  {run} or the dataset is not on this machine")
+def latest_complete(results: Path = Path("results")) -> Path | None:
+    runs = [m.parent for m in results.glob("*/manifest.json") if json.loads(m.read_text()).get("complete")]
+    return max(runs, key=lambda p: p.name) if runs else None
+
+
+def check_run():
+    print("5. the latest complete run")
+    run = latest_complete()
+    if run is None:
+        print("  skip  no complete run under results/ on this machine")
         return
-    S = rt.load(run)
+    data = Path(json.loads((run / "manifest.json").read_text())["settings"]["data"])
+    if not (data / "dataset_FL.parquet").exists():
+        print(f"  skip  {data}/dataset_FL.parquet is not on this machine")
+        return
+    S = rt.load(run, data)
     san = rt.sanity(S)["check"]
     check(san["ok"] and san["equals_region_match_run"] and san["equals_stored_table"] and san["max_abs_diff_vs_stored"] == 0.0,
           f"the real regions reproduce Table tab:regions exactly ({san['rows']} rows, eps {san['eps']:.4f})")
-    one = rt.all_draws(S, 3, 1, rt.DATA)
-    two = rt.all_draws(S, 3, 2, rt.DATA)
+    one = rt.all_draws(S, 3, 1, data)
+    two = rt.all_draws(S, 3, 2, data)
     check(one.equals(two) and len(one) == 2 * 3 * (len(S["members"]) + 1) and (one[one.component >= 0].n > 0).all(),
           "3 draws per pool: the same in one process and in two")
     sizes = {c: len(v) for c, v in S["members"].items()}
@@ -169,7 +180,7 @@ def main() -> int:
     check_p()
     check_scorer()
     check_table()
-    check_stored()
+    check_run()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

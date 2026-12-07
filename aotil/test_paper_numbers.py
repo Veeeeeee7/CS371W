@@ -2,24 +2,23 @@
 """Checks for paper_numbers.py (the tables and numbers make_paper.py writes). Run from the repo root:
 .venv/bin/python aotil/test_paper_numbers.py
 
-1. The paper's number formats: signed cells ($-$0.97, $+$0.84), Delta cells ($-$0.034, 0.017), shares, words.
-2. paper_tables finds each table's tabular block by its label; paper_check passes rows the paper has, fails the
-   others, and lists the paper rows that were not generated; a phrase passes only when the paper contains it.
-3. The Table tab:search block from a hand-made subsets table, row for row in the paper's format, at the mu of each loss that
-   the run's manifest records (one mu per loss; a single number in the runs before 2026-11-17).
-4. The mu sweep table and the choice of mu: the manifest's rule applied to the run's own sweep, and whether it picks
-   the run's mu.
-5. budget_numbers on a hand-made budget grid: the Budget paragraph's counts and statements.
-6. Table tab:perf and its paragraph from a hand-made by_model_strength table (perf.py's columns): the rows in the
-   paper's format, the numbers and phrases, the self-check against Table tab:shift; a commented-out table or
-   sentence of the paper is not in the paper (strip_comments keeps an escaped \\%).
-7. Table tab:shift in the paper's layout; the numbers of the other paragraphs from hand-made run outputs (the three
+1. The number formats: signed cells ($-$0.97, $+$0.84), Delta cells ($-$0.034, 0.017), shares, percentages, p-values.
+2. Table tab:search from a hand-made subsets table, row for row in the paper's layout, at the mu of each loss that the
+   run's manifest records; a missing search prints "missing".
+3. The mu sweep table and the choice of mu: mu_select's rule applied to the run's own sweep, and whether it picks the
+   run's mu; nothing from an incomplete sweep.
+4. budget_numbers on a hand-made budget grid: the counts of the Sensitivity Analysis and its tables.
+5. Table tab:perf and the numbers of the Performance Analysis from a hand-made by_model_strength table (perf.py's
+   columns).
+6. Table tab:shift in the paper's layout; the numbers of the other paragraphs from hand-made run outputs (the three
    sets' missing values and distances to the coast, the regions' land cover, the tests against random regions and
-   over the trials); a statement that does not hold on the run fails the paper check.
-8. On the stored 2026-11-17 run, when it exists: all seven tables, and every section of numbers.
+   over the trials).
+7. On the latest complete run under results/, when there is one: all seven tables (the same as its paper/tables/
+   when make_paper.py has written them), every section of numbers, and the choice of mu reproduces the run's mu.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -43,17 +42,17 @@ def check_formats():
     check(pn.sgn(-0.9716) == "$-$0.97" and pn.sgn(0.838) == "$+$0.84" and pn.sgn(-0.5, tex=False) == "-0.50",
           "signed cells")
     check(pn.gap(-0.0338) == "$-$0.034" and pn.gap(0.0172) == "0.017", "Delta cells")
-    check(pn.share(0.7864) == "0.79" and pn.word(8) == "eight" and pn.thousands(96467) == "96,467"
-          and pn.cap("three") == "Three", "shares, number words, thousands, a capital first letter")
+    check(pn.share(0.7864) == "0.79" and pn.pct(0.523) == "52%" and pn.thousands(96467) == "96,467",
+          "shares, percentages, thousands")
+    check(pn.fmt_p(0.04567) == "0.046" and pn.fmt_p(0.0004) == "$<$0.001" and pn.fmt_signed(-0.8) == "$-$0.80",
+          "p-values with three decimals or $<$0.001; signed medians")
 
 
 MU = dict(laplacian=10, gtv=30)                 # the mu of each loss in the hand-made runs below
-MANIFEST = dict(settings=dict(mu=MU, mu_rule="R1"))
+MANIFEST = dict(settings=dict(mu=MU))
 
 
-TEX = r"""
-\begin{table}[t]
-\begin{tabular}{@{}lccc@{}}
+TAB_SEARCH = r"""\begin{tabular}{@{}lccc@{}}
 \toprule
 \textbf{Points} & $\boldsymbol{\text{corr}_\text{te}}$ \textbf{[95\% CI]} & \textbf{\# Comps} & \textbf{Purity} \\
 \midrule
@@ -65,12 +64,7 @@ Laplacian & $-$0.92 [$-$0.95, $-$0.86] & 7 (227) & 0.50 \\
 GTV & $-$0.85 [$-$0.91, $-$0.75] & 7 (383) & 0.79 \\
 \quad + smoothing & $-$0.80 [$-$0.88, $-$0.69] & 8 (421) & 0.86 \\
 \bottomrule
-\end{tabular}
-\caption{Subset search.}
-\label{tab:search}
-\end{table}
-OODSelect finds an inversion of $-0.97$ on test models it never saw.
-"""
+\end{tabular}"""
 
 
 def subsets_table():
@@ -88,12 +82,10 @@ def subsets_table():
 
 
 def check_tables():
-    print("2-3. tables against a paper")
+    print("2. Table tab:search")
     R = dict(shift=dict(corr_te_all=0.8379, corr_te_all_ci=(0.7404, 0.9010), n_test_models=58),
              subsets=subsets_table(), manifest=MANIFEST)
-    check(pn.run_mu(R) == {"OODSelect": 0.0, "Laplacian": 10.0, "GTV": 30.0}
-          and pn.run_mu(dict(manifest=dict(settings=dict(mu=3)))) == {"OODSelect": 0.0, "Laplacian": 3.0, "GTV": 3.0},
-          "run_mu: one mu per loss from the manifest (a single number in older runs is both losses')")
+    check(pn.run_mu(R) == {"OODSelect": 0.0, "Laplacian": 10.0, "GTV": 30.0}, "run_mu: one mu per loss from the manifest")
     check(pn.pick(R, "GTV", 500, True).purity == 0.858 and pn.pick(R, "GTV", 500, True, mu=3).purity == 0.3
           and pn.pick(R, "Laplacian").mu == 10, "pick: the row at the run's mu of the loss unless mu is given")
     try:
@@ -103,22 +95,15 @@ def check_tables():
         ok = True
     check(ok, "run_mu refuses a run whose manifest records no mu")
     t = pn.table_search(R)
-    check(pn.paper_tables(TEX)["tab:search"].count("\\\\") == 8, "the paper's tab:search block is found by its label")
-    res = pn.paper_check([t], [], TEX)
-    check(all(s == "PASS" for _, s, _ in res) and len(res) == len(t["tex"].splitlines()),
-          f"every generated row is in the paper ({len(res)} rows PASS)")
-    R["subsets"].loc[(R["subsets"].search == "GTV") & R["subsets"].smoothing, "r_te"] = -0.79
-    res = pn.paper_check([pn.table_search(R)], [], TEX)
-    fails = [w for w, s, _ in res if s == "FAIL"]
-    check(len(fails) == 2 and any("not generated" in w for w in fails), f"a changed cell fails, and the paper's row is listed: {fails}")
-    secs = [("Results", [dict(label="OODSelect", value="-0.97", phrase="OODSelect finds an inversion of $-0.97$"),
-                         dict(label="wrong", value="-0.96", phrase="OODSelect finds an inversion of $-0.96$")])]
-    res = pn.paper_check([], secs, TEX)
-    check([s for _, s, _ in res] == ["PASS", "FAIL"], "a phrase passes only when the paper contains it")
+    check(t["tex"] == TAB_SEARCH and t["label"] == "tab:search" and len(t["rows"]) == 7,
+          "the LaTeX block row for row in the paper's layout, at the run's mu of each loss")
+    gone = dict(R, subsets=R["subsets"][~((R["subsets"].search == "GTV") & R["subsets"].smoothing)])
+    last = pn.table_search(gone)["tex"].splitlines()[-3]
+    check(last == r"\quad + smoothing & missing & missing & missing \\", f"a missing search: {last}")
 
 
 def check_mu():
-    print("4. the mu sweep and the choice of mu")
+    print("3. the mu sweep and the choice of mu")
     mus = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
     rows = []
     for sm in (False, True):
@@ -137,20 +122,14 @@ def check_mu():
     check(sw["complete"] and sw["mus"] == mus and len(sw["table"]) == 36 and len(sw["reference"]) == 2,
           "the sweep table: 9 mu x 2 losses x (alone, + smoothing), and the two OODSelect rows")
     ch = pn.mu_choice(R)
-    check(ch["rule"] == "R1" and ch["mu"] == dict(laplacian=10.0, gtv=30.0) and ch["reproduces"],
-          f"rule R1 on the run's own sweep picks the run's mu ({ch['mu']})")
-    other = dict(R, manifest=dict(settings=dict(mu=dict(laplacian=3, gtv=30), mu_rule="R1")))
+    check(ch["mu"] == dict(laplacian=10.0, gtv=30.0) and ch["run_mu"] == ch["mu"] and ch["reproduces"],
+          f"the rule on the run's own sweep picks the run's mu ({ch['mu']})")
+    check([x["mu"] for x in ch["scores"]["gtv"] if x["chosen"]] == [30.0] and len(ch["scores"]["laplacian"]) == 9,
+          "every mu's score, the chosen one flagged")
+    other = dict(R, manifest=dict(settings=dict(mu=dict(laplacian=3, gtv=30))))
     check(pn.mu_choice(other)["reproduces"] is False, "a run at another mu does not reproduce the rule's pick")
-    full = dict(R, subsets=R["subsets"].assign(r_test_search=R["subsets"].r_te, n=500), zoo=None, data=None,
-                shift=None, match=None, components=None)
-    passed = {n: ok for n, ok, _ in pn.checks(full)}
-    check(passed.get("mu: rule R1 on this run's own mu sweep picks the run's mu") is True
-          and passed.get("mu: the chosen GTV + smoothing search has >= 3 components and r_val <= -0.5") is True,
-          "the self-checks include the rule's reproduction and the stop check of the chosen GTV search")
     half = dict(R, subsets=R["subsets"][R["subsets"].mu != 1])
-    check(pn.mu_sweep(half)["complete"] is False and pn.mu_choice(half) is None
-          and pn.mu_choice(dict(R, manifest=dict(settings=dict(mu=3)))) is None,
-          "no choice from an incomplete sweep, or from a run whose manifest names no rule")
+    check(pn.mu_sweep(half)["complete"] is False and pn.mu_choice(half) is None, "no choice from an incomplete sweep")
 
 
 def budget_rows(ood_r=-0.95):
@@ -176,17 +155,15 @@ BUDGETS = [10, 20, 50, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000, 15000]
 
 
 def check_budgets():
-    print("5. budget numbers")
+    print("4. budget numbers")
     bn = pn.budget_numbers(dict(subsets=budget_rows(), zoo=dict(n_ood=17346), data=None))
-    check(bn["budgets"] == BUDGETS and bn["pairs"] == 39 and bn["ood_strongest_lowest"] == (True, True, True),
-          "13 budgets, 39 pairs; OODSelect inverts the most with the lowest purity, alone and + smoothing")
+    check(bn["budgets"] == BUDGETS and bn["pairs"] == 39, "13 budgets, 39 pairs")
     check(bn["raises_purity"] == 39 and bn["raises_r_te"] == 33,
           "smoothing raises purity in every pair and corr_te in 33 (not GTV's up to 500)")
-    check(bn["gtv_sm_highest_from_250"] and bn["gtv_sm_weakens_above_500"] and bn["lap_sm_holds_to"] == 2500
-          and bn["lap_sm_lower_purity"], "GTV + smoothing the most coherent, weaker above 500; the Laplacian's "
-                                         "inversion holds to 2,500")
-    other = pn.budget_numbers(dict(subsets=budget_rows(ood_r=-0.82), zoo=dict(n_ood=17346), data=None))
-    check(other["ood_strongest_lowest"][0] is False, "a weaker OODSelect is not the strongest inversion")
+    check(bn["lap_sm_holds_to"] == 2500, "the Laplacian + smoothing's inversion holds to 2,500")
+    check(bn["r_smoothed"].startswith("S=10: OODSelect -0.90, Laplacian -0.84, GTV -0.80; S=20: ")
+          and bn["p_smoothed"].startswith("S=10: OODSelect 0.40, Laplacian 0.80, GTV 0.90; S=20: "),
+          "the tables: corr_te signed, purity unsigned, budget by budget")
     check(pn.budget_numbers(dict(subsets=budget_rows().iloc[1:])) is None, "an incomplete grid gives no numbers")
 
 
@@ -208,7 +185,7 @@ def strength_table() -> pd.DataFrame:
 
 
 def check_perf():
-    print("6. Table tab:perf and its paragraph")
+    print("5. Table tab:perf and the Performance Analysis")
     R = dict(perf_strength=strength_table())
     t = pn.table_perf(R)
     lines = t["tex"].splitlines()
@@ -217,47 +194,16 @@ def check_perf():
           and lines[4] == r"Weakest & $-$0.020 & 0.028 & 0.050 \\" and lines[7] == r"Strongest & 0.058 & 0.057 & 0.108 \\"
           and lines[8] == r"\midrule" and lines[9] == r"All models & 0.017 & 0.029 & 0.068 \\",
           "the rows in the paper's format, all models after a rule")
-    items = {i["label"]: i for i in pn.perf_items(R["perf_strength"], ITEM, CLAIM)}
-    phrases = [i["phrase"] for i in items.values() if i["phrase"]]
-    check("Only 40\\% of the weakest quartile's models are less accurate on Zone A" in phrases
-          and "all 72 of the strongest quartile's models do worse there in every metric" in phrases
-          and "The strongest is the only quartile whose shift is significant in all three metrics ($p\\leq0.022$"
-          in phrases
-          and "per-tile ID accuracy rises from 0.770 in the second quartile to 0.825 in the strongest, but accuracy "
-              "on Zone A stays near 0.77" in phrases
-          and "The accuracy shift grows with the strength of the models" in phrases
-          and "the strongest quartile shifts the most in all three metrics" in phrases
-          and "each quartile of the 290 models" in phrases, "the paragraph's phrases")
-    sig = [i for k, i in items.items() if k.startswith("quartiles significant")][0]
-    check(sig["value"] == "Strongest; 0.0220", f"significant in all three metrics after Holm: {sig['value']}")
-    shift = dict(metrics={m: dict(tile_id=0.762, tile_ood=0.744, tile_delta=d, wilcoxon_p=0.01, n_tiles=n)
-                          for m, d, n in (("acc", 0.0172, 27), ("auc", 0.0292, 25), ("f1", 0.0676, 27))},
-                 palm_beach=dict(tile="30_10", county_fips="12099"))
-    chk = dict((name, ok) for name, ok, _ in pn.checks(dict(R, shift=shift)) if name.startswith("perf"))
-    check(len(chk) == 2 and all(chk.values()), "self-checks: all models = Table tab:shift; the quartiles hold every model")
-    shift["metrics"]["f1"]["tile_delta"] = 0.07
-    chk = dict((name, ok) for name, ok, _ in pn.checks(dict(R, shift=shift)) if name.startswith("perf"))
-    check(not chk["perf: the All models rows of Table tab:perf equal Table tab:shift (per tile)"],
-          "a different Table tab:shift fails the self-check")
-    body = "\n".join(f"% {x}" for x in t["tex"].splitlines())
-    tex = ("\\begin{table}\n% \\begin{tabular}{l}\n% x\n% \\end{tabular}\n\\end{table}\n"
-           "\\begin{table}[t]\n" + body + "\n% \\label{tab:perf}\n\\end{table}\n"
-           "% while all 72 of the strongest quartile's models do worse there in every metric.\n"
-           "Kept: Only 40\\% of the weakest quartile's models are less accurate on Zone A % a comment\n")
-    res = {w: st for w, st, _ in pn.paper_check([t], [("perf", list(items.values()))], tex)}
-    check(res.get("tab:perf") == "NOT IN PAPER", "a commented-out table is not in the paper")
-    check(res.get("perf: strongest quartile: models; share worse on Zone A (accuracy, AUROC, F1)") == "FAIL"
-          and res.get("perf: weakest quartile: accuracy Delta; share of its models less accurate on Zone A") == "PASS",
-          "a commented-out sentence fails; text before a comment, with an escaped \\%, passes")
-    check(pn.strip_comments("95\\% CI % note\n% gone\nkeep") == "95\\% CI \n\nkeep", "strip_comments")
-
-
-def ITEM(label, value, phrase=None, raw=None):
-    return dict(label=label, value=value, phrase=phrase)
-
-
-def CLAIM(label, ok, text):
-    return ITEM(label, "holds" if ok else "DOES NOT HOLD", text if ok else f"[does not hold on this run] {text}")
+    items = {i["label"]: i["value"] for i in pn.perf_items(R["perf_strength"], lambda label, value: dict(
+        label=label, value=value))}
+    check(items["models per quartile (by pooled ID accuracy, weakest first)"] == "73, 73, 72, 72"
+          and items["weakest quartile: share of its models less accurate on Zone A"] == "39.7%"
+          and items["strongest quartile: models; share worse on Zone A (accuracy, AUROC, F1)"] == "72; 1.00, 1.00, 1.00"
+          and items["per-tile ID accuracy: second and strongest quartile"] == "0.770, 0.825"
+          and items["accuracy Delta by quartile (weakest first)"] == "-0.020, 0.008, 0.024, 0.058",
+          "the quartiles' models, shares, accuracies and Deltas")
+    sig = [v for k, v in items.items() if k.startswith("quartiles significant")][0]
+    check(sig == "Strongest; 0.0220", f"significant in all three metrics after Holm: {sig}")
 
 
 SHIFT = dict(n_models=290, metrics=dict(
@@ -270,15 +216,12 @@ SHIFT = dict(n_models=290, metrics=dict(
 
 
 def check_other():
-    print("7. Table tab:shift, and the numbers of the other paragraphs")
+    print("6. Table tab:shift, and the numbers of the other paragraphs")
     t = pn.table_shift(dict(shift=SHIFT))["tex"].splitlines()
     check(t[0] == r"\begin{tabular}{@{}lcccc@{}}" and t[2] == r" & \textbf{Pooled} & \multicolumn{3}{c}{\textbf{Per tile}} \\"
           and t[6] == r"Accuracy & $-$0.034 & 0.762 & 0.744 & 0.017 [$-$0.042, 0.076] \\"
           and t[8] == r"F1 & $-$0.016 & 0.723 & 0.655 & 0.068 [$-$0.008, 0.143] \\" and len(t) == 11,
           "tab:shift: pooled Delta, then per tile ID, OOD and Delta [95% CI], one row per metric")
-    check(pn.p_text(0.0004) == "$p<0.001$" and pn.p_text(0.01199) == "$p=0.012$" and pn.pow10(1e-6) == "10^{-6}"
-          and pn.pow10(100.0) == "10^{2}" and pn.pow10(1.0) == "1" and pn.series(["a", "b", "c"]) == "a, b, and c"
-          and pn.minor("3.12.2") == "3.12", "p-values, powers of ten, lists, versions as the paper writes them")
     f = pd.DataFrame(dict(set=["Train"] * 4 + ["ID test"] * 2 + ["OOD"] * 2, point_id=range(8),
                           landcover=[21, 22, 90, 82, 90, 21, 42, 81],
                           hand=[1.0, np.nan, 1.0, 1.0, np.nan, 1.0, 1.0, 1.0],
@@ -306,29 +249,39 @@ def check_other():
     rt = pn.region_test_numbers(dict(region_tests=pd.DataFrame(rows), region_tests_summary=dict(draws=1000, knn=10)))
     check(rt["eta_significant_both"] == ["A"] and rt["eta_above_both"] == 2 and rt["unmatched_p_min"] == 1.0
           and rt["eta_pooled_p"] == {"Other Zone A": 0.004, "Zone AE": 0.004}, "the tests against random regions")
-    tt = pd.DataFrame(dict(k=["20", "20", "10"], search=["GTV", "OODSelect", "GTV"], smoothing=[True, False, True],
+    tt = pd.DataFrame(dict(k=[20, 20, 10], search=["GTV", "OODSelect", "GTV"], smoothing=[True, False, True],
                            r_te_median=[-0.69, -0.97, -0.5], p_holm=[np.nan, 1e-7, np.nan]))
     tn = pn.trial_numbers(dict(trial_tests=tt, trial_summary=dict(k=20, gtv_smoothing_r_te_negative=20, n=20)))
-    check(tn == dict(k=20, n_tests=1, p_max=1e-7, negative=20, n=20, r_te_median=-0.69), "the trial tests at K = 20")
-    secs = [("x", [CLAIM("true", True, "holds here"), CLAIM("false", False, "holds here")])]
-    res = [st_ for _, st_, _ in pn.paper_check([], secs, "It holds here.")]
-    check(res == ["PASS", "FAIL"], "a statement that does not hold on the run fails, even when the paper says it")
+    check(tn == dict(k=20, n_tests=1, p_max=1e-7, negative=20, n=20, r_te_median=-0.69),
+          "the trial tests: the rows of the run's K only")
 
 
-def check_stored():
-    print("8. the stored 2026-11-17 run")
-    run = Path("results/2026-11-17")
-    if not (run / "manifest.json").exists():
-        print(f"  skip  {run} is not on this machine")
+def latest_complete(results: Path = Path("results")) -> Path | None:
+    runs = [m.parent for m in results.glob("*/manifest.json") if json.loads(m.read_text()).get("complete")]
+    return max(runs, key=lambda p: p.name) if runs else None
+
+
+def check_run():
+    print("7. the latest complete run")
+    run = latest_complete()
+    if run is None:
+        print("  skip  no complete run under results/ on this machine")
         return
     R = pn.load(run)
-    tabs = [t["label"] for t in pn.tables(R)]
-    check(tabs == ["tab:shift", "tab:search", "tab:regions", "tab:perf", "tab:models", "tab:trialtests",
-                   "tab:regiontests"], f"the seven tables: {tabs}")
+    tabs = pn.tables(R)
+    labels = [t["label"] for t in tabs]
+    check(labels == ["tab:shift", "tab:search", "tab:regions", "tab:perf", "tab:models", "tab:trialtests",
+                     "tab:regiontests"], f"{run}: the seven tables {labels}")
+    there = {t["name"]: run / "paper" / "tables" / f"{t['name']}.tex" for t in tabs}
+    there = {n: f for n, f in there.items() if f.exists()}
+    differ = [t["name"] for t in tabs if t["name"] in there and there[t["name"]].read_text() != t["tex"] + "\n"]
+    check(not differ, f"the same LaTeX as the {len(there)} tables in {run}/paper/tables/"
+                      f"{' (differ: ' + ', '.join(differ) + ')' if differ else ''}")
     secs = pn.numbers(R)
-    check(len(secs) == 15 and all(items for _, items in secs), f"{len(secs)} sections of numbers, none empty")
-    bad = [i["label"] for _, items in secs for i in items if (i.get("phrase") or "").startswith("[does not hold")]
-    check(not bad, f"every statement holds on the run ({len(bad)} do not: {bad[:3]})")
+    check(len(secs) == 15 and all(items for _, items in secs)
+          and all(set(i) == {"label", "value"} and i["value"] for _, items in secs for i in items),
+          f"{len(secs)} sections of numbers, none empty, every item a label and a value")
+    check(pn.mu_choice(R)["reproduces"], "the rule on the run's own mu sweep picks the run's mu")
 
 
 def main() -> int:
@@ -338,7 +291,7 @@ def main() -> int:
     check_budgets()
     check_perf()
     check_other()
-    check_stored()
+    check_run()
     if FAILS:
         print(f"\n{len(FAILS)} FAILED")
         return 1

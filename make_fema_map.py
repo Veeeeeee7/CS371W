@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference map of the FEMA flood map over Florida: the Zone A and Zone AE polygons of the National Flood Hazard
 Layer (NFHL) that the dataset's positives are drawn from, with county lines, a 2-degree graticule, a north arrow and
-a scale bar. For the data-sources slide and the paper's Data Construction section.
+a scale bar: where the labels of Data Construction come from. It is not one of the paper's figures.
 
 Inputs (all on disk from the data build; nothing is downloaded):
   data/interim/prep/haz_FL_5070.parquet  every NFHL flood-zone polygon in Florida: row_id + WKB in EPSG:5070 (5.4 GB)
@@ -18,8 +18,8 @@ County lines are clipped to Florida's land, so lines between counties over water
 
 Outputs, in --out (default results/<today>/figures):
   fema_zones_FL.pdf   vector frame, lines and text; the zone fills alone are embedded as a --dpi image (small file)
-  fema_zones_FL.png   --dpi raster, for slides
-and it prints the legend's numbers and a suggested caption.
+  fema_zones_FL.png   --dpi raster preview
+and it prints the legend's numbers, what the map shows and its data sources.
 
 Cache: one pass over the 5.4 GB file keeps the Zone A / AE rows and simplifies each polygon (Douglas-Peucker,
 topology preserved) to --simplify-m. The result goes to data/interim/cache/fema_zones_FL_<m>m.parquet with the
@@ -76,9 +76,9 @@ MIN_ISLAND_KM2 = 0.1       # land parts smaller than this are dropped (specks at
 MIN_LAKE_KM2 = 1.0         # holes (lakes) smaller than this are filled
 
 # ----------------------------------------------------------------- style
-# The zones are categorical (identity), so they take the paper's categorical slots in fixed order: slot 1 (blue) for
-# Zone AE, the training zone, and slot 2 (orange) for Zone A. Validated with the dataviz palette checker against the
-# land fill below (CVD and normal-vision separation pass; both colours >= 3:1 against LAND).
+# The zones are categorical (identity), so they take the paper's categorical colours in fixed order: the first (blue)
+# for Zone AE, the training zone, and the second (orange) for Zone A. Both keep a 3:1 contrast against the land fill
+# below and stay apart for colour-blind readers.
 ZONES = [("AE", "Zone AE: detailed study", "#2a78d6"),
          ("A", "Zone A: approximate study", "#eb6834")]
 LAND = "#fafaf8"          # light enough that both zone colours keep 3:1 contrast against it
@@ -90,8 +90,7 @@ OUTLINE_MIN_KM2 = 500     # only land parts this big get a shoreline (the mainla
 GRATICULE = "#c5ced6"
 STATE_EDGE = paper_fig.STATE_EDGE
 INK, INK2, MUTED = paper_fig.INK, paper_fig.INK2, paper_fig.MUTED
-NFHL_ACCESSED = "September 2026"   # fetch_nfhl.sh download; haz_FL_5070.parquet was built from it on 2026-09-18;
-                                   # the sources go in the printed caption, not on the map
+NFHL_ACCESSED = "September 2026"   # when fetch_nfhl.sh downloaded the NFHL; printed with the sources, not on the map
 COUNTY_SIMPLIFY_M = 300            # as aotil/figures.py fig_maps
 GRATICULE_LON = (-86, -84, -82, -80)
 GRATICULE_LAT = (25, 27, 29, 31)
@@ -217,7 +216,7 @@ def draw_lines(ax, geom, color, lw, z) -> None:
 
 def polygon_paths(geoms, max_vertices: int = 60_000) -> list[MPath]:
     """Compound matplotlib paths (holes included) for an array of (multi)polygons, in chunks so no single path
-    gets too big for the rasteriser. From results/2026-10-16/figures/florida_map.py."""
+    gets too big for the rasteriser."""
     parts = shapely.get_parts(geoms)
     parts = parts[shapely.get_type_id(parts) == 3]
     parts = shapely.orient_polygons(parts)                      # shells CCW, holes CW
@@ -377,9 +376,9 @@ def main(argv=None) -> int:
         log(f"  legend {label}: {stats.loc[z, 'polygons']:,.0f} polygons, {stats.loc[z, 'km2']:,.0f} km2")
     log(f"  wrote {pdf.relative_to(ROOT)} ({pdf.stat().st_size / 1e6:.1f} MB) and {png.relative_to(ROOT)} "
         f"({a.width:g} x {H:.2f} in at {a.dpi} dpi) in {time.time() - t0:.0f} s")
-    log("  suggested caption: The FEMA National Flood Hazard Layer over Florida. Zone AE polygons come from "
-        "detailed studies and Zone A polygons from approximate studies; both mark the 1% annual chance floodplain.")
-    log(f"  sources (for the caption or slide footnote): flood zones, FEMA NFHL ({NFHL_ACCESSED}); land and water, "
+    log("  the map: the FEMA National Flood Hazard Layer over Florida. Zone AE polygons come from detailed studies "
+        "and Zone A polygons from approximate studies; both mark the 1% annual chance floodplain.")
+    log(f"  sources: flood zones, FEMA NFHL ({NFHL_ACCESSED}); land and water, "
         f"NLCD 2021; counties, U.S. Census Bureau TIGER/Line; projection NAD83 / Conus Albers (EPSG:{CRS_CODE}).")
     return 0
 

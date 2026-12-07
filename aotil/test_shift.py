@@ -7,11 +7,13 @@
    a. two tiles whose ID and OOD halves are identical inside each tile, in different proportions: per-tile Delta = 0
       for every metric, pooled Delta != 0 (the paper's "Aggregation hides the shift" in miniature);
    b. a tile where one set has a single class: left out of AUROC (and counted), kept for accuracy;
-   c. the Palm Beach numbers, the tile table and corr_te on all OOD points.
-4. The real cell (skipped when data/interim/aotil/cells_v4_2026-11-07 or the dataset is missing): Table tab:shift.
+   c. the tile table (counts and flood shares) and corr_te on all OOD points.
+4. The zoo cell of the latest complete run under results/ (skipped when there is none): Table tab:shift, and the
+   run's shift/summary.json.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -70,9 +72,7 @@ def cell_from(tiles_o, y_o, ok_o, tiles_i, y_i, ok_i, n_models=4):
              point_id=np.array([f"O{i}" for i in range(len(y_o))]),
              point_id_id=np.array([f"I{i}" for i in range(len(y_i))]))
     ds = pd.DataFrame(dict(point_id=list(z["point_id"]) + list(z["point_id_id"]),
-                           tile_50km=list(tiles_o) + list(tiles_i),
-                           meta_point_county=["12099" if t == shift.PALM_BEACH_TILE else "12001"
-                                              for t in list(tiles_o) + list(tiles_i)])).set_index("point_id")
+                           tile_50km=list(tiles_o) + list(tiles_i))).set_index("point_id")
     models = pd.DataFrame(dict(kind=["rf"] * n_models, auc_id=np.linspace(0.6, 0.9, n_models),
                                auc_ood=np.linspace(0.6, 0.9, n_models)))
     return z, models, ds
@@ -88,23 +88,23 @@ def check_shift():
         ok = np.tile(np.arange(10) < frac_ok * 10, blocks)
         return [name] * (10 * blocks), y, ok
     tx_i, yx_i, okx_i = tile("A", 1, 1.0)
-    ty_i, yy_i, oky_i = tile(shift.PALM_BEACH_TILE, 3, 0.5)
+    ty_i, yy_i, oky_i = tile("B", 3, 0.5)
     tx_o, yx_o, okx_o = tile("A", 3, 1.0)
-    ty_o, yy_o, oky_o = tile(shift.PALM_BEACH_TILE, 1, 0.5)
+    ty_o, yy_o, oky_o = tile("B", 1, 0.5)
     z, models, ds = cell_from(tx_o + ty_o, np.r_[yx_o, yy_o], np.r_[okx_o, oky_o],
                               tx_i + ty_i, np.r_[yx_i, yy_i], np.r_[okx_i, oky_i], n_models=20)
-    out = shift.shift(z, models, ds, {"12099": "Palm Beach"})
+    out = shift.shift(z, models, ds)
     m = out["summary"]["metrics"]
     check(all(abs(m[k]["tile_delta"]) < 1e-12 for k in ("acc", "f1", "auc")),
           f"identical halves inside each tile: per-tile Delta 0 (acc {m['acc']['tile_delta']:.3g}, "
           f"F1 {m['f1']['tile_delta']:.3g}, AUROC {m['auc']['tile_delta']:.3g})")
     check(abs(m["acc"]["pooled_delta"]) > 0.1, f"pooled Delta != 0 ({m['acc']['pooled_delta']:+.3f})")
-    pb = out["summary"]["palm_beach"]
-    check(pb["n_id"] == 30 and pb["n_ood"] == 10 and np.isclose(pb["share_id"], 0.75) and pb["county_fips"] == "12099"
-          and np.isclose(pb["acc_id"], 0.5), "Palm Beach: counts, shares, county, accuracy")
-    pt = out["per_tile"]
-    check(set(pt.tile) == {"A", shift.PALM_BEACH_TILE} and pt.set_index("tile").county[shift.PALM_BEACH_TILE] == "Palm Beach",
-          "per-tile table: one row per tile with its county")
+    pt = out["per_tile"].set_index("tile")
+    check(sorted(pt.index) == ["A", "B"] and (pt.n_id.A, pt.n_ood.A, pt.n_id.B, pt.n_ood.B) == (10, 30, 30, 10)
+          and np.allclose(pt.flood_id, 0.5) and np.isclose(pt.acc_id.B, 0.5) and np.isclose(pt.acc_delta.B, 0),
+          "per-tile table: one row per tile with its counts, flood shares and metrics")
+    check(out["summary"]["n_tiles"] == 2 and out["summary"]["n_models"] == 20
+          and len(out["per_model"]) == 20, "the summary's tile and model counts; one per_model row per model")
     check(-1 <= out["summary"]["corr_te_all"] <= 1 and len(out["summary"]["corr_te_all_ci"]) == 2,
           "corr_te on all OOD points with an interval")
     # b. one-class tile in the OOD set
@@ -121,16 +121,25 @@ def check_shift():
           "a tile whose OOD set has one class: out of AUROC (1 of 2 tiles), in accuracy and F1")
 
 
+def latest_complete(results: Path = Path("results")) -> Path | None:
+    runs = [m.parent for m in results.glob("*/manifest.json") if json.loads(m.read_text()).get("complete")]
+    return max(runs, key=lambda p: p.name) if runs else None
+
+
 def check_real():
-    print("4. the real cell")
-    cells = Path("data/interim/aotil/cells_v4_2026-11-07")
-    data = Path("data/processed_v4/dataset_FL.parquet")
-    if not (cells / "FL_band_AE_s0.npz").exists() or not data.exists():
-        print("  skip  (no cell or dataset)")
+    print("4. the zoo cell of the latest complete run")
+    run = latest_complete()
+    if run is None:
+        print("  skip  no complete run under results/ on this machine")
         return
-    z = dict(np.load(cells / "FL_band_AE_s0.npz", allow_pickle=True))
-    models = pd.read_csv(cells / "FL_band_AE_s0_models.csv")
-    ds = pd.read_parquet(data, columns=["point_id", "tile_50km", "meta_point_county"]).set_index("point_id")
+    settings = json.loads((run / "manifest.json").read_text())["settings"]
+    cell, data = run / "zoo" / settings["tag"], Path(settings["data"]) / f"dataset_{settings['state']}.parquet"
+    if not cell.with_suffix(".npz").exists() or not data.exists():
+        print(f"  skip  {cell}.npz or {data} is missing")
+        return
+    z = dict(np.load(cell.with_suffix(".npz"), allow_pickle=True))
+    models = pd.read_csv(f"{cell}_models.csv")
+    ds = pd.read_parquet(data, columns=["point_id", "tile_50km"]).set_index("point_id")
     s = shift.shift(z, models, ds)["summary"]
     m = s["metrics"]
     got = [round(m[k][f], 3) for k in ("acc", "auc", "f1") for f in ("pooled_delta", "tile_delta")]
@@ -139,6 +148,9 @@ def check_real():
           and [m[k]["n_tiles"] for k in ("acc", "auc", "f1")] == [27, 25, 27], "19/27, 19/25, 22/27 tiles")
     check([round(m[k]["holm_p"], 3) for k in ("auc", "f1", "acc")] == [0.044, 0.016, 0.091], "Holm p 0.044, 0.016, 0.091")
     check(round(s["corr_te_all"], 2) == 0.84, f"corr_te on all Zone A {s['corr_te_all']:+.3f}")
+    stored = json.loads((run / "shift" / "summary.json").read_text())
+    check(all(json.loads(json.dumps(v)) == stored.get(k) for k, v in s.items()),
+          f"the same values as {run}/shift/summary.json")
 
 
 def main() -> int:
